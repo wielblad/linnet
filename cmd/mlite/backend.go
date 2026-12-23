@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -61,9 +62,8 @@ type backend struct {
 	here           atomic.Bool // something of the program is on the screen: encrypted chats are told
 	armed          atomic.Bool
 
-	gapMu  sync.Mutex
-	known  meta.Known     // how far the conversations reached before the connection
-	opened map[int64]bool // conversations opened in this run
+	gapMu sync.Mutex
+	known meta.Known // how far the conversations reached before the connection
 
 	done chan struct{}
 }
@@ -358,13 +358,13 @@ func (b *backend) run() {
 	if err := meta.ApplyTable(b.ctx, b.db, client.InitialTable()); err != nil {
 		log.Error().Err(err).Msg("apply initial table")
 	}
-	b.noteGaps()
+	b.noteGaps(false)
 	b.requestRefresh()
 	b.setStatus("Połączono · synchronizacja rozmów…")
 	if err := client.SyncInboxThreads(b.ctx, b.db); err != nil {
 		log.Error().Err(err).Msg("sync inbox")
 	}
-	b.noteGaps()
+	b.noteGaps(true)
 	_ = b.db.RepairThreadActivity(b.ctx)
 	b.armed.Store(true)
 	b.requestRefresh()
@@ -433,7 +433,7 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		}
 	}
 	if evt.Type == "reconnected" {
-		b.noteGaps()
+		b.noteGaps(true)
 	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {
@@ -445,7 +445,8 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 	}
 }
 
-// rememberKnown notes how far every conversation reaches at this moment.
+// rememberKnown notes how far every conversation reaches at this moment. What is remembered
+// already stays: a connection may bring messages and drop again before they were looked at.
 func (b *backend) rememberKnown() {
 	known, err := meta.NewestKnown(b.ctx, b.db)
 	if err != nil {
@@ -453,45 +454,51 @@ func (b *backend) rememberKnown() {
 		return
 	}
 	b.gapMu.Lock()
+	defer b.gapMu.Unlock()
+	maps.Copy(known, b.known)
 	b.known = known
-	b.gapMu.Unlock()
 }
 
-// noteGaps notes the conversations that moved on while the program was not connected, and
-// fills those that are already open; the others are filled when they are opened.
-func (b *backend) noteGaps() {
+// noteGaps notes the conversations that moved on while the program was not connected. With
+// done the connection is complete, and what was remembered before it is let go.
+func (b *backend) noteGaps(done bool) {
 	b.gapMu.Lock()
-	err := meta.NoteGaps(b.ctx, b.db, b.known)
-	open := make([]int64, 0, len(b.opened))
-	for id := range b.opened {
-		open = append(open, id)
-	}
+	known := maps.Clone(b.known)
 	b.gapMu.Unlock()
-	if err != nil {
+	noted, err := meta.NoteGaps(b.ctx, b.db, known)
+	if err != nil { // remembered still, for the next time
 		log.Warn().Err(err).Msg("note history gaps")
 		return
 	}
+	b.gapMu.Lock()
+	for _, id := range noted {
+		delete(b.known, id)
+	}
+	if done {
+		b.known = nil
+	}
+	b.gapMu.Unlock()
+	if h := b.hwnd.Load(); h != 0 && len(noted) > 0 {
+		postMsg(h, wmAppGaps, 0, 0) // the conversations on the screen are filled at once
+	}
+}
+
+// fillGap fetches what a conversation on the screen is missing. It is for a conversation
+// being opened, never for each message that arrives: every call may ask for several pages.
+func (b *backend) fillGap(thread store.Thread) {
 	client := b.current()
-	if client == nil || len(open) == 0 {
+	if client == nil {
 		return
 	}
 	go func() {
-		for _, id := range open {
-			if thread, err := b.db.GetThread(b.ctx, id); err == nil {
-				b.fillGap(client, thread)
-			}
+		asked, err := client.FillGap(b.ctx, b.db, thread)
+		if err != nil {
+			log.Warn().Err(err).Msg("fill history gap")
+		}
+		if asked {
+			b.requestRefresh()
 		}
 	}()
-}
-
-func (b *backend) fillGap(client *meta.Client, thread store.Thread) {
-	asked, err := client.FillGap(b.ctx, b.db, thread)
-	if err != nil {
-		log.Warn().Err(err).Msg("fill history gap")
-	}
-	if asked {
-		b.requestRefresh()
-	}
 }
 
 // openThread loads older history for a thread and marks it read.
@@ -500,12 +507,6 @@ func (b *backend) openThread(thread store.Thread, markRead bool) {
 	if client == nil {
 		return
 	}
-	b.gapMu.Lock()
-	if b.opened == nil {
-		b.opened = map[int64]bool{}
-	}
-	b.opened[thread.ID] = true
-	b.gapMu.Unlock()
 	go func() {
 		if err := client.SyncThreadNewest(b.ctx, b.db, thread); err != nil {
 			log.Warn().Err(err).Msg("sync thread history")
@@ -518,7 +519,6 @@ func (b *backend) openThread(thread store.Thread, markRead bool) {
 			}
 		}
 		b.requestRefresh()
-		b.fillGap(client, thread) // last: a long gap takes a while
 	}()
 }
 

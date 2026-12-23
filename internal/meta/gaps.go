@@ -19,8 +19,8 @@ import (
 
 const (
 	// gapMaxPages is how much of a long gap is filled at one opening; the rest waits for the next.
-	gapMaxPages  = 10
-	gapPageDelay = 500 * time.Millisecond
+	gapMaxPages  = 5
+	gapPageDelay = time.Second
 	gapPageWait  = 10 * time.Second
 )
 
@@ -42,16 +42,17 @@ func NewestKnown(ctx context.Context, s *store.Store) (Known, error) {
 }
 
 // NoteGaps notes a gap in every conversation that has moved on since known was taken, and
-// takes those out of known, so that each is noted once for one connection.
-func NoteGaps(ctx context.Context, s *store.Store, known Known) error {
+// returns those conversations.
+func NoteGaps(ctx context.Context, s *store.Store, known Known) ([]int64, error) {
 	if len(known) == 0 {
-		return nil
+		return nil, nil
 	}
 	newest, err := s.NewestMessages(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.InTx(ctx, func(s *store.Store) error {
+	var noted []int64
+	err = s.InTx(ctx, func(s *store.Store) error {
 		for id, n := range newest {
 			was, ok := known[id]
 			if !ok || n.TimestampMS <= was || table.ThreadType(n.ThreadType).IsWhatsApp() {
@@ -60,16 +61,21 @@ func NoteGaps(ctx context.Context, s *store.Store, known Known) error {
 			if err := s.AddGap(ctx, store.Gap{ThreadID: id, AfterMS: was, BeforeMS: n.TimestampMS, BeforeID: n.MessageID}); err != nil {
 				return err
 			}
-			delete(known, id)
+			noted = append(noted, id)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return noted, nil
 }
 
 // historyPage is what the server says about one page of messages.
 type historyPage struct {
 	minMS int64
 	minID string
+	maxMS int64
 	more  bool
 	at    int64 // when nothing older was found: the time that was asked about
 }
@@ -86,13 +92,18 @@ func (c *Client) FillGap(ctx context.Context, s *store.Store, thread store.Threa
 	if err != nil || !ok {
 		return false, err
 	}
+	c.fillMu.Lock() // one conversation at a time, however many are opened
+	defer c.fillMu.Unlock()
+	if gap, ok, err = s.ThreadGap(ctx, thread.ID); err != nil || !ok {
+		return false, err // filled while this one waited
+	}
 	pages, ok := c.watchPages(thread.ID)
 	if !ok { // being filled already
 		return false, nil
 	}
 	defer c.unwatchPages(thread.ID)
 	return true, fillGap(ctx, s, gap, gapPageDelay, func(beforeMS int64, beforeID string) (historyPage, error) {
-		return c.fetchPage(ctx, s, thread.ID, beforeMS, beforeID, pages)
+		return c.fetchPage(ctx, s, gap, beforeMS, beforeID, pages)
 	})
 }
 
@@ -110,6 +121,13 @@ func fillGap(ctx context.Context, s *store.Store, gap store.Gap, delay time.Dura
 		if err != nil {
 			return err // the gap stays, to be tried at the next opening
 		}
+		if got.minID != "" { // a page that could not be stored must not count as fetched
+			if ok, err := s.HasMessage(ctx, got.minID); err != nil {
+				return err
+			} else if !ok {
+				return errors.New("fill history gap: the page was not stored")
+			}
+		}
 		if !got.more || got.minMS <= gap.AfterMS {
 			return s.CloseGap(ctx, gap)
 		}
@@ -126,7 +144,8 @@ func fillGap(ctx context.Context, s *store.Store, gap store.Gap, delay time.Dura
 
 // fetchPage asks for one page of messages older than the given one and stores it. The page
 // comes in the answer, or by itself over the connection a moment later.
-func (c *Client) fetchPage(ctx context.Context, s *store.Store, threadID, beforeMS int64, beforeID string, pages <-chan historyPage) (historyPage, error) {
+func (c *Client) fetchPage(ctx context.Context, s *store.Store, gap store.Gap, beforeMS int64, beforeID string, pages <-chan historyPage) (historyPage, error) {
+	threadID := gap.ThreadID
 	for len(pages) > 0 { // left from the page before
 		<-pages
 	}
@@ -151,7 +170,7 @@ func (c *Client) fetchPage(ctx context.Context, s *store.Store, threadID, before
 	if err := ApplyTable(ctx, s, resp); err != nil {
 		return historyPage{}, err
 	}
-	if page, ok := pageOf(resp, threadID); ok && page.follows(beforeMS) {
+	if page, ok := pageOf(resp, threadID); ok && page.answers(gap, beforeMS) {
 		return page, nil
 	}
 	timeout := time.NewTimer(gapPageWait)
@@ -163,19 +182,21 @@ func (c *Client) fetchPage(ctx context.Context, s *store.Store, threadID, before
 		case <-timeout.C:
 			return historyPage{}, fmt.Errorf("fetch missing messages %d: no page came", threadID)
 		case page := <-pages:
-			if page.follows(beforeMS) {
+			if page.answers(gap, beforeMS) {
 				return page, nil
 			}
 		}
 	}
 }
 
-// follows reports whether a page can be the answer to a question for messages before a time.
-func (p historyPage) follows(beforeMS int64) bool {
+// answers reports whether a page is the one asked for: it ends where the question began, and
+// not below the gap. The reader scrolling back at the same time brings pages from before the
+// oldest stored message, and one of those must not pass for the end of the gap.
+func (p historyPage) answers(gap store.Gap, beforeMS int64) bool {
 	if p.at != 0 {
 		return p.at == beforeMS
 	}
-	return p.minMS <= beforeMS
+	return p.maxMS <= beforeMS && p.maxMS >= gap.AfterMS && (p.minMS < beforeMS || !p.more)
 }
 
 // pageOf finds what a table says about a page of one conversation.
@@ -185,7 +206,7 @@ func pageOf(tbl *table.LSTable, threadID int64) (historyPage, bool) {
 	}
 	for _, r := range tbl.LSInsertNewMessageRange {
 		if r != nil && r.ThreadKey == threadID {
-			return historyPage{minMS: r.MinTimestampMs, minID: r.MinMessageId, more: r.HasMoreBefore}, true
+			return historyPage{minMS: r.MinTimestampMs, minID: r.MinMessageId, maxMS: r.MaxTimestampMs, more: r.HasMoreBefore}, true
 		}
 	}
 	for _, r := range tbl.LSUpdateExistingMessageRange { // nothing older was found

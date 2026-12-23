@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 
@@ -52,8 +53,8 @@ func TestGapInGroupIsFilled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := NoteGaps(ctx, s, known); err != nil {
-		t.Fatal(err)
+	if noted, err := NoteGaps(ctx, s, known); err != nil || len(noted) != 1 || noted[0] != group {
+		t.Fatalf("noted %v, %v", noted, err)
 	}
 	for _, id := range []int64{quiet, encrypted} {
 		if _, ok, _ := s.ThreadGap(ctx, id); ok {
@@ -96,6 +97,14 @@ func TestGapSurvivesFailure(t *testing.T) {
 	if err := s.AddGap(ctx, gap); err != nil {
 		t.Fatal(err)
 	}
+	for i, id := range []string{"b", "c"} {
+		if err := s.EnsureThread(ctx, 42); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpsertMessage(ctx, store.Message{ID: id, ThreadID: 42, Timestamp: time.UnixMilli(int64(50 + 150*i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	calls := 0
 	err := fillGap(ctx, s, gap, 0, func(int64, string) (historyPage, error) {
 		if calls++; calls == 1 {
@@ -125,6 +134,39 @@ func TestGapSurvivesFailure(t *testing.T) {
 	}); err == nil || calls != 1 {
 		t.Errorf("err=%v after %d calls", err, calls)
 	}
+	// A page that never reached the store does not close the gap.
+	if err := fillGap(ctx, s, got, 0, func(int64, string) (historyPage, error) {
+		return historyPage{minMS: 5, minID: "lost"}, nil
+	}); err == nil {
+		t.Error("a page that was not stored was taken for fetched")
+	}
+	if _, ok, _ := s.ThreadGap(ctx, 42); !ok {
+		t.Error("the gap was closed")
+	}
+}
+
+// Pages for the reader scrolling back, and late copies of the page before, come the same
+// way as the one asked for.
+func TestOnlyTheRightPageAnswers(t *testing.T) {
+	t.Parallel()
+	gap := store.Gap{AfterMS: 100, BeforeMS: 500}
+	for _, tt := range []struct {
+		name string
+		page historyPage
+		want bool
+	}{
+		{"asked for", historyPage{minMS: 300, maxMS: 490, more: true}, true},
+		{"reaches past the gap", historyPage{minMS: 50, maxMS: 490, more: true}, true},
+		{"before the oldest stored", historyPage{minMS: 20, maxMS: 90, more: true}, false},
+		{"before the oldest stored, the first of all", historyPage{minMS: 20, maxMS: 90}, false},
+		{"the page before, again", historyPage{minMS: 500, maxMS: 700, more: true}, false},
+		{"nothing older", historyPage{at: 500}, true},
+		{"nothing older than another message", historyPage{at: 90}, false},
+	} {
+		if got := tt.page.answers(gap, 500); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
 }
 
 func TestPagesAreToldToTheOneWaiting(t *testing.T) {
@@ -146,7 +188,7 @@ func TestPagesAreToldToTheOneWaiting(t *testing.T) {
 		t.Errorf("page %+v", p)
 	}
 	c.tellPages(&table.LSTable{LSUpdateExistingMessageRange: []*table.LSUpdateExistingMessageRange{{ThreadKey: 42, TimestampMS: 5}}})
-	if p := <-pages; p.more || !p.follows(5) || p.follows(9) {
+	if p := <-pages; p.more || !p.answers(store.Gap{}, 5) || p.answers(store.Gap{}, 9) {
 		t.Errorf("end of the conversation, asked before 5: %+v", p)
 	}
 	c.unwatchPages(42)

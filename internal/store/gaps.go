@@ -4,7 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 )
+
+// gapLookBack is how far back gaps left by earlier versions are looked for.
+const gapLookBack = 60 * 24 * time.Hour
 
 // Gap is a stretch of a conversation the store may be missing messages from: what was
 // written while the program was not connected. Everything up to AfterMS and from BeforeMS
@@ -25,7 +29,7 @@ type Newest struct {
 
 // migrateGaps makes the table of gaps. Versions before it left gaps without noting them,
 // so the first time every conversation that is not encrypted (types 15 and 16 are, and have
-// a history of their own) gets one, from its oldest stored message to its newest.
+// a history of their own) gets one over what it has stored of the last gapLookBack.
 func (s *Store) migrateGaps(ctx context.Context) error {
 	var there int
 	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'history_gaps'`).Scan(&there); err != nil {
@@ -43,14 +47,14 @@ CREATE TABLE history_gaps (
 	before_id TEXT NOT NULL
 );
 INSERT INTO history_gaps (thread_id, after_ms, before_ms, before_id)
-SELECT m.thread_id, MIN(m.timestamp_ms), MAX(m.timestamp_ms), (
+SELECT m.thread_id, MAX(MIN(m.timestamp_ms), MAX(m.timestamp_ms) - ?), MAX(m.timestamp_ms), (
 	SELECT n.id FROM messages n WHERE n.thread_id = m.thread_id AND n.id NOT LIKE 'pending-%'
 	ORDER BY n.timestamp_ms DESC, n.id DESC LIMIT 1)
 FROM messages m JOIN threads t ON t.id = m.thread_id
 WHERE t.thread_type NOT IN (15, 16) AND m.id NOT LIKE 'pending-%'
 GROUP BY m.thread_id
 HAVING MIN(m.timestamp_ms) < MAX(m.timestamp_ms);
-`); err != nil {
+`, gapLookBack.Milliseconds()); err != nil {
 			return fmt.Errorf("migrate history gaps: %w", err)
 		}
 		return nil
@@ -80,6 +84,15 @@ FROM threads t JOIN messages m ON m.id = (
 		out[id] = n
 	}
 	return out, rows.Err()
+}
+
+// HasMessage reports whether a message is stored.
+func (s *Store) HasMessage(ctx context.Context, id string) (bool, error) {
+	var n int
+	if err := s.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE id = ?`, id).Scan(&n); err != nil {
+		return false, fmt.Errorf("has message: %w", err)
+	}
+	return n > 0, nil
 }
 
 // AddGap notes a gap. One that is still open in the same thread is joined with it.

@@ -27,6 +27,7 @@ const (
 	wmAppTray    = wmApp + 3
 	wmAppOpen    = wmApp + 4
 	wmAppAvatar  = wmApp + 5
+	wmAppGaps    = wmApp + 30 // conversations moved on while the program was not connected
 
 	idNavChats    = 301
 	idNavPeople   = 302
@@ -1562,6 +1563,7 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 			pKillTimer.Call(hMain, timerOpen)
 			if t, ok := threadByID(selectedID); ok {
 				be.openThread(t, isForeground())
+				be.fillGap(t)
 			}
 		case timerNote:
 			pKillTimer.Call(hMain, timerNote)
@@ -1705,6 +1707,14 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 	case wmAppQuit: // the installer or uninstaller asks a running copy to end
 		quitting = true
 		pDestroyWindow.Call(hMain)
+		return 0
+	case wmAppGaps:
+		if t, ok := threadByID(selectedID); ok {
+			be.fillGap(t)
+		}
+		for _, p := range panes {
+			be.fillGap(p.thread)
+		}
 		return 0
 	case wmAppOpen:
 		refresh()
