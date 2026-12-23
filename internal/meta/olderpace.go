@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"time"
@@ -69,4 +70,71 @@ func (p *olderPace) leave(id int64, now time.Time, vain bool) {
 	}
 	p.until[id] = now.Add(olderRests[min(p.vain[id], len(olderRests)-1)])
 	p.vain[id]++
+}
+
+// The newest pages are fetched by themselves: when a conversation is opened, when something
+// in it is still unread, and for every chat after each return of the connection. A receipt
+// that is refused, or a connection that keeps breaking, must not make that go on and on.
+const (
+	newestThreadRest = 15 * time.Second // between two looks at one conversation
+	newestAllRest    = 5 * time.Minute  // between two rounds of all of them
+)
+
+type newestPace struct {
+	mu      sync.Mutex
+	threads map[int64]time.Time
+	round   time.Time
+	waiting bool
+}
+
+// thread reports whether the newest page of a conversation may be asked for now.
+func (p *newestPace) thread(id int64, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if last, ok := p.threads[id]; ok && now.Sub(last) < newestThreadRest {
+		return false
+	}
+	if p.threads == nil {
+		p.threads = map[int64]time.Time{}
+	}
+	p.threads[id] = now
+	return true
+}
+
+// all tells how long to wait before a round of all conversations. It reports false when
+// another round is waiting already: that one will bring the same.
+func (p *newestPace) all(now time.Time) (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.waiting {
+		return 0, false
+	}
+	wait := time.Duration(0)
+	if next := p.round.Add(newestAllRest); !p.round.IsZero() && next.After(now) {
+		wait, p.waiting = next.Sub(now), true
+	}
+	p.round = now.Add(wait)
+	return wait, true
+}
+
+// waitAll waits for the turn of a round; false when there is to be none.
+func (p *newestPace) waitAll(ctx context.Context) bool {
+	wait, ok := p.all(time.Now())
+	if !ok {
+		return false
+	}
+	if wait == 0 {
+		return true
+	}
+	defer func() {
+		p.mu.Lock()
+		p.waiting = false
+		p.mu.Unlock()
+	}()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(wait):
+		return true
+	}
 }

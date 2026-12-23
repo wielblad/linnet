@@ -221,9 +221,15 @@ func (c *Client) SyncThreadNewest(ctx context.Context, s *store.Store, thread st
 		return nil
 	}
 	if table.ThreadType(thread.ThreadType).IsWhatsApp() {
+		if device := c.HistoryDevice(); device == nil || !c.newest.thread(thread.ID, time.Now()) {
+			return nil // looked at a moment ago; what is written now comes by itself
+		}
 		return c.syncEncryptedPages(ctx, s, thread, 1)
 	}
 	if _, err := s.OldestMessage(ctx, thread.ID); errors.Is(err, sql.ErrNoRows) {
+		if !c.newest.thread(thread.ID, time.Now()) {
+			return nil
+		}
 		_, err := c.fetchOlderSocket(ctx, s, thread)
 		return err
 	} else if err != nil {
@@ -281,6 +287,7 @@ func (c *Client) olderEncryptedPages(ctx context.Context, s *store.Store, thread
 	// still whenever a page held nothing the program shows, and that was taken for the
 	// beginning of the conversation.
 	timestamp := oldestMS
+	empty := err != nil // nothing stored: the first page is asked for from the present moment
 	c.historyMu.Lock()
 	if cur, ok := c.historyCursor[thread.ID]; ok && cur > 0 && cur < timestamp {
 		timestamp = cur
@@ -333,10 +340,14 @@ func (c *Client) olderEncryptedPages(ctx context.Context, s *store.Store, thread
 		messages, noKey := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
 			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
 		})
+		keyAt := timestamp
+		if empty && timestamp == oldestMS {
+			keyAt = 0 // the present moment is another one at every attempt
+		}
 		if noKey != nil && len(device.Epochs) > epochs {
 			continue // a new key came with the page: the same page once more, before any of it is kept
 		}
-		if noKey != nil && c.olderKeyTry(thread.ID, timestamp) <= olderKeyTries {
+		if noKey != nil && c.olderKeyTry(thread.ID, keyAt) <= olderKeyTries {
 			// Nothing is kept: the next attempt starts from the same place.
 			return false, fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, noKey)
 		}
@@ -563,6 +574,12 @@ func (c *Client) SyncAllEncryptedHistory(ctx context.Context, s *store.Store) er
 func (c *Client) SyncRecentEncrypted(ctx context.Context, s *store.Store) error {
 	if err := c.waitReady(ctx); err != nil {
 		return err
+	}
+	if c.HistoryDevice() == nil { // nothing can be asked for before the copy is unlocked
+		return nil
+	}
+	if !c.newest.waitAll(ctx) {
+		return ctx.Err()
 	}
 	threads, err := s.ListThreads(ctx)
 	if err != nil {

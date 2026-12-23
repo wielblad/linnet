@@ -39,3 +39,24 @@ func TestOlderPace(t *testing.T) {
 		t.Error("old failures still count after messages came")
 	}
 }
+
+func TestNewestPace(t *testing.T) {
+	now := time.UnixMilli(1_000_000)
+	var p newestPace
+	if !p.thread(1, now) || p.thread(1, now.Add(newestThreadRest-1)) || !p.thread(2, now) || !p.thread(1, now.Add(newestThreadRest)) {
+		t.Error("one conversation: wrong rests")
+	}
+	if wait, ok := p.all(now); !ok || wait != 0 {
+		t.Errorf("the first round waits %v, %v", wait, ok)
+	}
+	if wait, ok := p.all(now.Add(time.Minute)); !ok || wait != newestAllRest-time.Minute {
+		t.Errorf("the second round waits %v, %v", wait, ok)
+	}
+	if _, ok := p.all(now.Add(2 * time.Minute)); ok {
+		t.Error("a third round beside one that waits")
+	}
+	p.waiting = false // the second one has had its turn
+	if wait, ok := p.all(now.Add(newestAllRest)); !ok || wait != newestAllRest {
+		t.Errorf("the round after it waits %v, %v", wait, ok)
+	}
+}
