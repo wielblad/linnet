@@ -60,6 +60,7 @@ type backend struct {
 	mediaRetry     atomic.Bool // pictures that failed may be tried again (the connection came back)
 	here           atomic.Bool // something of the program is on the screen: encrypted chats are told
 	armed          atomic.Bool
+	refusedRead    sync.Map // by conversation, the time of its newest message when marking it read was refused
 	done           chan struct{}
 }
 
@@ -437,6 +438,13 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 	}
 }
 
+// refused reports whether Messenger has already said no to marking the conversation read as
+// it stands now. It is asked again once there is a newer message.
+func (b *backend) refused(t store.Thread) bool {
+	at, ok := b.refusedRead.Load(t.ID)
+	return ok && at == t.UpdatedAt.UnixMilli()
+}
+
 // openThread loads older history for a thread and marks it read.
 func (b *backend) openThread(thread store.Thread, markRead bool) {
 	client := b.current()
@@ -448,9 +456,12 @@ func (b *backend) openThread(thread store.Thread, markRead bool) {
 			log.Warn().Err(err).Msg("sync thread history")
 		}
 		if markRead && !b.noRead {
-			if fresh, err := b.db.GetThread(b.ctx, thread.ID); err == nil {
+			if fresh, err := b.db.GetThread(b.ctx, thread.ID); err == nil && !b.refused(fresh) {
 				if err := client.MarkRead(b.ctx, b.db, fresh); err != nil {
 					log.Warn().Err(err).Msg("mark read")
+					if errors.Is(err, meta.ErrRefused) {
+						b.refusedRead.Store(fresh.ID, fresh.UpdatedAt.UnixMilli())
+					}
 				}
 			}
 		}

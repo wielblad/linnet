@@ -2,6 +2,7 @@ package meta
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -37,6 +38,9 @@ func (c *Client) MarkRead(ctx context.Context, s *store.Store, thread store.Thre
 	return s.SetLastRead(ctx, thread.ID, thread.UpdatedAt)
 }
 
+// ErrRefused says that Messenger answered and said no: asking the same again is no use.
+var ErrRefused = errors.New("refused by Messenger")
+
 // failedTask returns the server's refusal of a task: it comes inside an answer that is
 // otherwise in order.
 func failedTask(resp *table.LSTable) error {
@@ -45,7 +49,7 @@ func failedTask(resp *table.LSTable) error {
 	}
 	for _, failed := range resp.LSHandleFailedTask {
 		if failed != nil {
-			return fmt.Errorf("rejected: %s", failed.Message)
+			return fmt.Errorf("%w: %s", ErrRefused, failed.Message)
 		}
 	}
 	return nil

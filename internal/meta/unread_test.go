@@ -2,6 +2,7 @@ package meta
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -71,7 +72,7 @@ func TestFailedTask(t *testing.T) {
 	if err := failedTask(&table.LSTable{}); err != nil {
 		t.Errorf("answer in order: %v", err)
 	}
-	if err := failedTask(&table.LSTable{LSHandleFailedTask: []*table.LSHandleFailedTask{{Message: "no"}}}); err == nil {
+	if err := failedTask(&table.LSTable{LSHandleFailedTask: []*table.LSHandleFailedTask{{Message: "no"}}}); !errors.Is(err, ErrRefused) {
 		t.Error("a refusal was taken for success")
 	}
 }

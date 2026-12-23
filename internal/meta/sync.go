@@ -30,7 +30,29 @@ func applyLiveTable(ctx context.Context, s *store.Store, tbl *table.LSTable, sel
 		if err := applyTable(ctx, s, tbl); err != nil {
 			return err
 		}
-		touch := func(threadKey, sender, timestampMS int64) error {
+		// Each conversation once, however many of its messages came: a page may hold many.
+		own := map[int64]int64{} // by conversation, the time of the newest message of this account
+		note := func(threadKey, sender, timestampMS int64) {
+			if self == 0 || sender != self {
+				timestampMS = 0
+			}
+			own[threadKey] = max(own[threadKey], timestampMS)
+		}
+		upsert, insert := tbl.WrapMessages()
+		for _, um := range upsert {
+			insert = append(insert, um.Messages...)
+		}
+		for _, msg := range insert {
+			if msg != nil && msg.LSInsertMessage != nil && msg.MessageId != "" {
+				note(msg.ThreadKey, msg.SenderId, msg.TimestampMs)
+			}
+		}
+		for _, msg := range tbl.LSDeleteThenInsertMessage {
+			if msg != nil && msg.MessageId != "" {
+				note(msg.ThreadKey, msg.SenderId, msg.TimestampMs)
+			}
+		}
+		for threadKey, ownMS := range own {
 			key, err := resolveThreadKey(ctx, s, threadKey)
 			if err != nil {
 				return err
@@ -38,29 +60,9 @@ func applyLiveTable(ctx context.Context, s *store.Store, tbl *table.LSTable, sel
 			if err := s.TouchThread(ctx, key); err != nil {
 				return err
 			}
-			if self == 0 || sender != self {
-				return nil
-			}
 			// Written by this account, here or on another device: nothing up to it is news.
-			return s.SetLastRead(ctx, key, time.UnixMilli(timestampMS))
-		}
-		upsert, insert := tbl.WrapMessages()
-		for _, um := range upsert {
-			insert = append(insert, um.Messages...)
-		}
-		for _, msg := range insert {
-			if msg == nil || msg.LSInsertMessage == nil || msg.MessageId == "" {
-				continue
-			}
-			if err := touch(msg.ThreadKey, msg.SenderId, msg.TimestampMs); err != nil {
-				return err
-			}
-		}
-		for _, msg := range tbl.LSDeleteThenInsertMessage {
-			if msg == nil || msg.MessageId == "" {
-				continue
-			}
-			if err := touch(msg.ThreadKey, msg.SenderId, msg.TimestampMs); err != nil {
+			// (Without such a message the time is 0, which SetLastRead leaves alone.)
+			if err := s.SetLastRead(ctx, key, time.UnixMilli(ownMS)); err != nil {
 				return err
 			}
 		}
