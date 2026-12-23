@@ -263,74 +263,6 @@ var (
 	pGdipFromHBITMAP   = gdiplus.NewProc("GdipCreateBitmapFromHBITMAP")
 )
 
-// attachFile puts a file above the text field, ready to send.
-func attachFile(path string) bool {
-	if _, ok := threadByID(hostThreadID()); !ok {
-		return false
-	}
-	if info, err := os.Stat(path); err != nil || info.IsDir() {
-		return false
-	}
-	if compose.mode == cmEdit {
-		setText(hostInput(), "")
-	}
-	if compose.mode == cmFile && compose.file != path {
-		dropPasted(compose.file)
-	}
-	compose.mode, compose.file = cmFile, path
-	hostInputChanged()
-	hostLayout()
-	pSetFocus.Call(hostInput())
-	return true
-}
-
-// composePic is the small picture of the image waiting to be sent, kept between repaints.
-var composePic struct {
-	img  uintptr
-	path string
-	side int32
-}
-
-func composeThumbSide() int32 { return dp(56) }
-
-// composeThumb returns the preview of the attachment above the text field when it is a
-// picture the drawing library reads; 0 for other files (the bar then shows text only).
-func composeThumb() uintptr {
-	side := composeThumbSide()
-	if compose.mode != cmFile || fileKind(compose.file) != "image" {
-		composeThumbDrop()
-		return 0
-	}
-	if composePic.path == compose.file && composePic.side == side {
-		return composePic.img
-	}
-	composeThumbDrop()
-	composePic.path, composePic.side = compose.file, side
-	src := compose.file
-	if strings.ToLower(filepath.Ext(src)) == ".webp" {
-		// The drawing library does not read WebP: a PNG copy is made in the program's own
-		// folder (never beside the user's file) and removed once the small picture exists.
-		dir := filepath.Join(dataDir, "outbox")
-		os.MkdirAll(dir, 0o700)
-		copyPath := filepath.Join(dir, "podglad.png")
-		if !toPNG(src, copyPath) {
-			log.Warn().Str("step", wicLast).Msg("attachment preview")
-			return 0
-		}
-		defer os.Remove(copyPath)
-		src = copyPath
-	}
-	composePic.img = thumbOf(src, side, side, dp(6), true)
-	return composePic.img
-}
-
-func composeThumbDrop() {
-	if composePic.img != 0 {
-		pGdipDisposeImage.Call(composePic.img)
-	}
-	composePic.img, composePic.path, composePic.side = 0, "", 0
-}
-
 // dropPasted removes a pasted picture once it is sent or given up. Files the user picked
 // from their own folders are never touched: only the program's own outbox is.
 func dropPasted(path string) {
@@ -373,12 +305,17 @@ func pasteAttachment() bool {
 		be.notice("Nie udało się wkleić: schowek jest zajęty przez inny program. Spróbuj ponownie.")
 		return true
 	}
-	path, step := "", ""
+	var paths []string
+	step := ""
 	if files != 0 {
 		if h, _, _ := pGetClipboardData.Call(cfFiles); h != 0 {
-			buf := make([]uint16, 1024)
-			if n, _, _ := pDragQueryFileW.Call(h, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); n > 0 {
-				path = syscall.UTF16ToString(buf)
+			n, _, _ := pDragQueryFileW.Call(h, 0xFFFFFFFF, 0, 0) // how many there are
+			for i := uintptr(0); i < n; i++ {
+				size, _, _ := pDragQueryFileW.Call(h, i, 0, 0)
+				buf := make([]uint16, size+1)
+				if got, _, _ := pDragQueryFileW.Call(h, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); got > 0 {
+					paths = append(paths, syscall.UTF16ToString(buf))
+				}
 			}
 		}
 	} else if h, _, _ := pGetClipboardData.Call(cfBitmap); h == 0 {
@@ -391,10 +328,10 @@ func pasteAttachment() bool {
 		} else {
 			dir := filepath.Join(dataDir, "outbox")
 			os.MkdirAll(dir, 0o700)
-			name := filepath.Join(dir, "wklejone-"+time.Now().Format("20060102-150405")+".png")
+			name := pastedName(dir, time.Now())
 			png := syscall.GUID{Data1: 0x557CF406, Data2: 0x1A04, Data3: 0x11D3, Data4: [8]byte{0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E}}
 			if st, _, _ := pGdipSaveImageToFile.Call(bmp, uintptr(unsafe.Pointer(u16(name))), uintptr(unsafe.Pointer(&png)), 0); st == 0 {
-				path = name
+				paths = append(paths, name)
 			} else {
 				step = fmt.Sprintf("save %d", st)
 			}
@@ -405,5 +342,5 @@ func pasteAttachment() bool {
 	if step != "" {
 		log.Warn().Str("step", step).Msg("paste: the picture could not be taken from the clipboard")
 	}
-	return path != "" && attachFile(path)
+	return attachFiles(paths...)
 }

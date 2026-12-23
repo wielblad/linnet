@@ -6,7 +6,6 @@ package main
 // and for a message that failed to send: try again or discard.
 
 import (
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -67,8 +66,11 @@ var (
 type composeState struct {
 	mode     int
 	msg      store.Message
-	file     string // the file waiting to be sent
+	files    []string // the files waiting to be sent, in the order they were added
 	closeHit rect
+	tileHits []rect             // the crosses that take single files away, as last painted
+	pics     map[string]uintptr // the small pictures of files, kept between repaints
+	picSide  int32
 }
 
 // allowDarkMenus lets pop-up menus follow the dark app mode. Windows offers this only through
@@ -238,7 +240,7 @@ func setCompose(mode int, m store.Message) {
 		setText(in, "")
 	}
 	if compose.mode == cmFile {
-		dropPasted(compose.file)
+		composeDropFiles()
 	}
 	if compose.mode == cmVoice {
 		recCancel()
@@ -264,7 +266,7 @@ func cancelCompose() {
 		setText(hostInput(), "")
 	}
 	if compose.mode == cmFile {
-		dropPasted(compose.file)
+		composeDropFiles()
 	}
 	if compose.mode == cmVoice {
 		recCancel()
@@ -280,14 +282,7 @@ func composeLabels() (title, excerpt string) {
 		return voiceLabels()
 	}
 	if compose.mode == cmFile {
-		name := filepath.Base(compose.file)
-		if size := fileSizeLabel(compose.file); size != "" {
-			name += " · " + size
-		}
-		if fileKind(compose.file) == "image" {
-			return "Wyślesz zdjęcie", name
-		}
-		return "Wyślesz plik", name
+		return filesLabels(compose.files, len(compose.tileHits))
 	}
 	m := compose.msg
 	excerpt = oneLine(m.Text, 160)

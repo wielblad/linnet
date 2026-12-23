@@ -317,7 +317,12 @@ func paneClose(p *pane) {
 		closePanel()
 	}
 	if p.bank.compose.mode == cmFile {
-		dropPasted(p.bank.compose.file)
+		for _, path := range p.bank.compose.files {
+			dropPasted(path)
+		}
+	}
+	for path := range p.bank.compose.pics {
+		p.bank.compose.dropPic(path)
 	}
 	// The window goes first, while the program still knows whose it is: what Windows sends
 	// to a window and its view as they are destroyed must reach this pane, not be taken for
@@ -586,9 +591,10 @@ func paneLayout(p *pane) {
 	}
 	p.compH = fieldH + dp(20)
 	p.barR = rect{}
+	composePrune()
 	if compose.mode != cmNone { // what the field is for, above it
 		barH := sp(36)
-		if composeThumb() != 0 {
+		if composeHasTiles() {
 			barH = composeThumbSide() + dp(8)
 		}
 		p.compH += barH + dp(6)
@@ -685,10 +691,7 @@ func panePaint(p *pane, target uintptr) {
 		if compose.mode != cmNone {
 			b := p.barR
 			g.pill(b.left, b.top+dp(2), dp(3), b.bottom-b.top-dp(4), pal.accent)
-			if img := composeThumb(); img != 0 {
-				side := composeThumbSide()
-				g.image(img, b.left+dp(12), (b.top+b.bottom-side)/2, side, side)
-			}
+			composeTiles(g, b)
 		}
 	}
 	g.free()
@@ -763,10 +766,7 @@ func panePaint(p *pane, target uintptr) {
 			b := p.barR
 			title, excerpt := composeLabels()
 			mid := (b.top + b.bottom) / 2
-			tx := b.left + dp(12)
-			if composeThumb() != 0 {
-				tx += composeThumbSide() + dp(12)
-			}
+			tx := composeTilesText(c, b)
 			c.font(fnt.smallSemi)
 			c.text(title, rect{tx, mid - sp(17), b.right - dp(40), mid}, pal.accentText, dtSingleLine|dtVCenter|dtEndEllipsis)
 			c.font(fnt.small)
@@ -976,6 +976,7 @@ func paneProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 			paneSend(p)
 		case hit == pbtBarClose:
 			cancelCompose()
+		case composeTileClick(x, y):
 		case x >= p.fieldR.left && x < p.fieldR.right && y >= p.fieldR.top && y < p.fieldR.bottom:
 			pSetFocus.Call(p.input)
 		}
