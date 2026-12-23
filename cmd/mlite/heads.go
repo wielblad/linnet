@@ -397,6 +397,7 @@ func headsSync(announce bool) {
 		if hidden != h.hidden {
 			h.hidden, h.key = hidden, 0
 			if hidden {
+				h.down, h.dragging = false, false // Windows takes the mouse away from it, in here
 				pShowWindow.Call(h.hwnd, swHide)
 			}
 		}
@@ -446,6 +447,7 @@ func headsSync(announce bool) {
 	for id, h := range heads {
 		if !want[id] {
 			hidePeek(h)
+			h.down, h.dragging = false, false
 			pDestroyWindow.Call(h.hwnd)
 			delete(headByWnd, h.hwnd)
 			delete(heads, id)
@@ -475,6 +477,7 @@ func headsRedraw() {
 func headsClose() {
 	for id, h := range heads {
 		hidePeek(h)
+		h.down, h.dragging = false, false
 		pDestroyWindow.Call(h.hwnd)
 		delete(headByWnd, h.hwnd)
 		delete(heads, id)
