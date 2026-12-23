@@ -826,6 +826,9 @@ func paneProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 	if curBank != p.bank {
 		defer enterBank(p.bank)()
 	}
+	if msg == 0x0003 || msg == 0x0005 { // moved or resized: the list would stay behind
+		mentionClose()
+	}
 	switch msg {
 	case wmNcCalcSize:
 		if wp != 0 {
@@ -989,7 +992,9 @@ func paneProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		switch code := (wp >> 16) & 0xFFFF; code {
 		case enChange:
 			paneInputChanged(p)
+			mentionUpdate()
 		case enSetFocus, enKillFocus:
+			mentionClose()
 			invalidate(hwnd)
 		}
 		return 0

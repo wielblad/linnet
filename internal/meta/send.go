@@ -82,6 +82,10 @@ func (c *Client) SendEmoji(ctx context.Context, thread store.Thread, emoji strin
 }
 
 func (c *Client) sendLightspeedText(ctx context.Context, threadID int64, text string, replyTo store.Message) (SendResult, error) {
+	return c.sendLightspeed(ctx, textTask(threadID, text, replyTo))
+}
+
+func textTask(threadID int64, text string, replyTo store.Message) *socket.SendMessageTask {
 	task := &socket.SendMessageTask{
 		ThreadId: threadID,
 		SendType: table.TEXT,
@@ -94,7 +98,7 @@ func (c *Client) sendLightspeedText(ctx context.Context, threadID int64, text st
 			ReplySender:     replyTo.SenderID,
 		}
 	}
-	return c.sendLightspeed(ctx, task)
+	return task
 }
 
 func (c *Client) sendLightspeed(ctx context.Context, task *socket.SendMessageTask) (SendResult, error) {

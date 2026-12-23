@@ -45,7 +45,9 @@ type backend struct {
 
 	mu     sync.Mutex
 	client *meta.Client
-	status string
+	// unsentTo keeps who a message that failed was to tell, for sending it again.
+	unsentTo map[string][]meta.Mention
+	status   string
 	// note is a short message shown instead of the connection state until noteUntil.
 	note      string
 	noteUntil time.Time
@@ -312,7 +314,11 @@ func (b *backend) accountID() int64 {
 // retry sends a failed message again and drops the failed copy.
 func (b *backend) retry(thread store.Thread, m store.Message) {
 	_ = b.db.DeleteMessage(b.ctx, m.ID)
-	b.send(thread, m.Text, store.Message{ID: m.ReplyToID, Text: m.ReplyText, SenderID: m.ReplySenderID})
+	b.mu.Lock()
+	people := b.unsentTo[m.ID]
+	delete(b.unsentTo, m.ID)
+	b.mu.Unlock()
+	b.sendSized(thread, m.Text, store.Message{ID: m.ReplyToID, Text: m.ReplyText, SenderID: m.ReplySenderID}, 0, people...)
 }
 
 func (b *backend) run() {
@@ -588,7 +594,7 @@ func (b *backend) openPerson(p meta.Person) {
 // send queues a text message; it reports false when nothing was sent or stored.
 // replyTo is the message being answered; its zero value means a plain message.
 func (b *backend) send(thread store.Thread, text string, replyTo store.Message) bool {
-	return b.sendSized(thread, text, replyTo, 0)
+	return b.sendSized(thread, text, replyTo, 0, b.mentionsIn(thread, text)...)
 }
 
 // sendEmoji sends the emoji of the conversation's button, in the size it was held to.
@@ -614,7 +620,7 @@ func replyWords(m store.Message) string {
 	return m.Text
 }
 
-func (b *backend) sendSized(thread store.Thread, text string, replyTo store.Message, size int64) bool {
+func (b *backend) sendSized(thread store.Thread, text string, replyTo store.Message, size int64, people ...meta.Mention) bool {
 	client := b.current()
 	if client == nil {
 		b.notice("Brak połączenia. Wiadomość nie została wysłana.")
@@ -644,11 +650,19 @@ func (b *backend) sendSized(thread store.Thread, text string, replyTo store.Mess
 		if size > 0 {
 			result, err = client.SendEmoji(b.ctx, thread, text, size)
 		} else {
-			result, err = client.SendText(b.ctx, thread, text, replyTo)
+			result, err = client.SendMentions(b.ctx, thread, text, replyTo, people)
 		}
 		if err != nil {
 			pending.Pending = false
 			pending.Error = err.Error()
+			if len(people) > 0 {
+				b.mu.Lock()
+				if b.unsentTo == nil {
+					b.unsentTo = map[string][]meta.Mention{}
+				}
+				b.unsentTo[pending.ID] = people
+				b.mu.Unlock()
+			}
 			_ = b.db.UpsertMessage(b.ctx, pending)
 			b.notice("Nie wysłano: " + err.Error())
 			b.requestRefresh()

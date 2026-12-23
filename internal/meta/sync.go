@@ -124,13 +124,14 @@ func applyReceipts(ctx context.Context, s *store.Store, tbl *table.LSTable) erro
 	type receipt struct {
 		threadKey, contactID, readMS, deliveredMS int64
 		nickname                                  string
+		member                                    bool
 	}
 	var receipts []receipt
 	for _, p := range tbl.LSAddParticipantIdToGroupThread {
 		if p == nil {
 			continue
 		}
-		receipts = append(receipts, receipt{p.ThreadKey, p.ContactId, p.ReadWatermarkTimestampMs, p.DeliveredWatermarkTimestampMs, p.Nickname})
+		receipts = append(receipts, receipt{p.ThreadKey, p.ContactId, p.ReadWatermarkTimestampMs, p.DeliveredWatermarkTimestampMs, p.Nickname, true})
 	}
 	for _, r := range tbl.LSUpdateReadReceipt {
 		receipts = append(receipts, receipt{threadKey: r.ThreadKey, contactID: r.ContactId, readMS: r.ReadWatermarkTimestampMs})
@@ -145,6 +146,11 @@ func applyReceipts(ctx context.Context, s *store.Store, tbl *table.LSTable) erro
 		key, err := resolveThreadKey(ctx, s, r.threadKey)
 		if err != nil {
 			return err
+		}
+		if r.member {
+			if err := s.AddParticipant(ctx, key, r.contactID); err != nil {
+				return err
+			}
 		}
 		if err := s.SetParticipantRead(ctx, key, r.contactID, time.UnixMilli(r.readMS)); err != nil {
 			return err

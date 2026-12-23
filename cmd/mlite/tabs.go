@@ -7,6 +7,8 @@ package main
 // opened conversations as tabs along the top of the same panel: one frame, one place, and
 // what was being typed stays with its conversation.
 
+import "lazyfmess/internal/meta"
+
 const (
 	headModeOne  = ""     // one conversation at a time
 	headModeTabs = "tabs" // tabs in one panel
@@ -23,9 +25,10 @@ var headModes = []struct{ id, label string }{
 
 var headTabs struct {
 	ids    []int64
-	drafts map[int64]string // what was typed and not sent, by conversation
-	hit    []rect           // where each tab was drawn
-	cross  []rect           // and its cross
+	drafts map[int64]string         // what was typed and not sent, by conversation
+	names  map[int64][]meta.Mention // the people chosen with "@" in it
+	hit    []rect                   // where each tab was drawn
+	cross  []rect                   // and its cross
 }
 
 func headModeLabel() string {
@@ -110,15 +113,16 @@ func tabSwitch(id int64) {
 		return
 	}
 	if headTabs.drafts == nil {
-		headTabs.drafts = map[int64]string{}
+		headTabs.drafts, headTabs.names = map[int64]string{}, map[int64][]meta.Mention{}
 	}
 	changed := selectedID != id
 	if changed && selectedID != 0 && compose.mode == cmNone {
-		headTabs.drafts[selectedID] = getText(hInput)
+		headTabs.drafts[selectedID], headTabs.names[selectedID] = getText(hInput), mainBank.mentions
 	}
 	selectThread(t, true)
 	if changed {
 		setText(hInput, headTabs.drafts[id])
+		mainBank.mentions = headTabs.names[id]
 		inputChanged()
 	}
 	layout()

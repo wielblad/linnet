@@ -15,6 +15,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"lazyfmess/internal/meta"
 	"lazyfmess/internal/store"
 )
 
@@ -116,6 +117,8 @@ type viewBank struct {
 	sel     selState
 	compose composeState // what the text field under this view is for
 	pane    *pane        // the pane the view is in; nil for the window's own
+	// mentions are the people chosen with "@" for the message in the field.
+	mentions []meta.Mention
 }
 
 var (
