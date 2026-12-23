@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	appVersion = "0.9.19"
+	appVersion = "0.9.20"
 	logName    = "linnet.log"
 	wmAppQuit  = wmApp + 9
 	uninstRoot = `Software\Microsoft\Windows\CurrentVersion\Uninstall\`
