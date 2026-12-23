@@ -24,7 +24,8 @@ func TestMentionQuery(t *testing.T) {
 		{"@Anna Ż|", 0, "Anna Ż", true},
 		{"😀 @Łu|", 3, "Łu", true},
 		{"a\r\n@b|", 3, "b", true},
-		{"@Anna Żak |", 0, "", false}, // chosen already
+		{"@Anna Żak |", 0, "", false},           // chosen already
+		{"@Anna Żakow|", 0, "Anna Żakow", true}, // another, longer name
 		{"poczta@fir|", 0, "", false},
 		{"@ i|", 0, "", false},
 		{"@a\r\nb|", 0, "", false},
@@ -43,6 +44,13 @@ func TestMentionQuery(t *testing.T) {
 		if ok != tt.ok || ok && (at != tt.at || query != tt.query) {
 			t.Errorf("%q: %d %q %v", tt.text, at, query, ok)
 		}
+	}
+}
+
+func TestMentionSameNameLastWins(t *testing.T) {
+	got := mentionAdd([]meta.Mention{{ID: 1, Name: "Jan"}, {ID: 2, Name: "Ewa"}}, meta.Mention{ID: 3, Name: "Jan"})
+	if len(got) != 2 || got[0].ID != 2 || got[1].ID != 3 {
+		t.Errorf("%+v", got)
 	}
 }
 

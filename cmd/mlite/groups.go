@@ -828,6 +828,7 @@ func openHeadFor(h *head) {
 // openInApp leaves the windows beside the heads for the ordinary window of the program,
 // with the conversation it was asked from open there and what was being typed taken along.
 func openInApp(id int64, draft string) {
+	names := curBank.mentions // chosen in the draft
 	if inPane() {
 		defer enterBank(&mainBank)()
 	}
@@ -842,6 +843,7 @@ func openInApp(id int64, draft string) {
 		selectThread(t, true)
 		if draft != "" {
 			setText(hInput, draft)
+			mainBank.mentions = names
 			inputChanged()
 		}
 	}

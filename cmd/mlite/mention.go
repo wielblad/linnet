@@ -8,6 +8,7 @@ package main
 import (
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unsafe"
@@ -33,6 +34,9 @@ var ment struct {
 	caret   int
 	hot     int
 	w, h    int32
+	all     []store.Person // everyone in the conversation allFor, as read at allAt
+	allFor  int64
+	allAt   time.Time
 	setting bool // a chosen name is being written: not typing
 
 	// a list closed with Escape does not come back for the same "@"
@@ -53,7 +57,7 @@ func mentionQuery(text []uint16, caret int, chosen []meta.Mention) (at int, quer
 			}
 			query = string(utf16.Decode(text[at+1 : caret]))
 			for _, m := range chosen {
-				if strings.HasPrefix(query, m.Name) { // written out already
+				if rest, is := strings.CutPrefix(query, m.Name); is && strings.HasPrefix(rest, " ") { // written out already
 					return 0, "", false
 				}
 			}
@@ -111,12 +115,16 @@ func mentionUpdate() {
 	if ment.hushInput == input && ment.hushAt == at {
 		return
 	}
-	people, err := be.db.Participants(be.ctx, t.ID, be.accountID())
-	if err != nil {
-		mentionClose()
-		return
+	if ment.allFor != t.ID || time.Since(ment.allAt) > 30*time.Second { // not for every letter
+		all, err := be.db.Participants(be.ctx, t.ID, be.accountID())
+		if err != nil {
+			mentionClose()
+			return
+		}
+		ment.all, ment.allFor, ment.allAt = all, t.ID, time.Now()
 	}
-	if people = mentionMatches(people, query); len(people) == 0 {
+	people := mentionMatches(ment.all, query)
+	if len(people) == 0 {
 		mentionClose()
 		return
 	}
@@ -224,14 +232,26 @@ func mentionChoose(i int) {
 		return
 	}
 	chosen := meta.Mention{ID: p.ID, Name: p.Name}
-	if !slices.Contains(bank.mentions, chosen) {
-		bank.mentions = append(slices.Clone(bank.mentions), chosen)
-	}
+	bank.mentions = mentionAdd(bank.mentions, chosen)
 	ment.setting = true
 	sendMsg(input, emSetSel, uintptr(at), uintptr(caret))
 	sendMsg(input, emReplaceSel, 1, uintptr(unsafe.Pointer(u16("@"+p.Name+" "))))
 	ment.setting = false
 	pSetFocus.Call(input)
+}
+
+// mentionAdd remembers a person chosen. Of two with the same name the last one is meant: the
+// text cannot tell them apart.
+func mentionAdd(chosen []meta.Mention, m meta.Mention) []meta.Mention {
+	chosen = slices.DeleteFunc(slices.Clone(chosen), func(old meta.Mention) bool { return old.Name == m.Name })
+	return append(chosen, m)
+}
+
+// mentionReset forgets who was chosen, once the message has been sent. A field emptied by the
+// program does not tell of it the way typing does.
+func mentionReset() {
+	mentionClose()
+	curBank.mentions, ment.hushInput = nil, 0
 }
 
 // mentionsIn returns the people chosen in the field who are named in a text and take part

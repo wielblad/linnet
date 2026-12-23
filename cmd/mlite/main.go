@@ -1372,6 +1372,9 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 	if inPane() { // called from inside the view of a pane: the window works on its own view
 		defer enterBank(&mainBank)()
 	}
+	if msg == 0x0003 || msg == 0x0005 { // moved or resized: the list would stay behind
+		mentionClose()
+	}
 	if msg == wmNcCalcSize && compact.on && wp != 0 {
 		return 0 // the whole window is its content; the frame stays only for the rounding
 	}
@@ -1918,6 +1921,7 @@ func commitRow(idx int, focusInput bool) {
 func selectThread(t store.Thread, focusInput bool) {
 	if t.ID != selectedID {
 		mentionClose()
+		ment.hushInput = 0
 	}
 	toastGone(t.ID)
 	closeViewer()
@@ -2004,6 +2008,7 @@ func doSend() {
 	wasComposing := compose.mode != cmNone
 	compose.mode = cmNone
 	setText(hostInput(), "")
+	mentionReset()
 	hostInputChanged()
 	if wasComposing {
 		hostLayout()
