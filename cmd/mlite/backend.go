@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -61,7 +62,13 @@ type backend struct {
 	mediaRetry     atomic.Bool // pictures that failed may be tried again (the connection came back)
 	here           atomic.Bool // something of the program is on the screen: encrypted chats are told
 	armed          atomic.Bool
-	done           chan struct{}
+
+	noteMu sync.Mutex   // one look for gaps at a time
+	drops  atomic.Int32 // how many times the connection was lost
+	gapMu  sync.Mutex
+	known  meta.Known // how far the conversations reached before the connection
+
+	done chan struct{}
 }
 
 func newBackend(dir string) (*backend, error) {
@@ -339,6 +346,7 @@ func (b *backend) run() {
 	b.mu.Unlock()
 	_ = client.SetPresence(b.ctx, b.here.Load()) // remembered now, said once connected
 
+	b.rememberKnown() // before the connection brings the last message of each conversation
 	b.setStatus("Łączenie z Messengerem…")
 	if err := client.Connect(b.ctx); err != nil {
 		if meta.IsLoggedOut(err) {
@@ -353,11 +361,16 @@ func (b *backend) run() {
 	if err := meta.ApplyTable(b.ctx, b.db, client.InitialTable()); err != nil {
 		log.Error().Err(err).Msg("apply initial table")
 	}
+	b.noteGaps(false)
 	b.requestRefresh()
 	b.setStatus("Połączono · synchronizacja rozmów…")
-	if err := client.SyncInboxThreads(b.ctx, b.db); err != nil {
+	drops := b.drops.Load()
+	err = client.SyncInboxThreads(b.ctx, b.db)
+	if err != nil {
 		log.Error().Err(err).Msg("sync inbox")
 	}
+	// Not whole, or broken off meanwhile: what was known is kept for the next connection.
+	b.noteGaps(err == nil && drops == b.drops.Load())
 	_ = b.db.RepairThreadActivity(b.ctx)
 	b.armed.Store(true)
 	b.requestRefresh()
@@ -401,6 +414,8 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		b.setStatus("Błąd: " + evt.Err.Error())
 	case evt.Type == "transient_disconnect":
 		b.setStatus("Rozłączono, ponawiam…")
+		b.drops.Add(1)
+		b.rememberKnown()
 	case evt.Type == "e2ee_connected":
 		// Encrypted chats are back after a break: catch up on what arrived meanwhile and let
 		// pictures that could not be fetched be tried again.
@@ -425,14 +440,75 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 			b.requestRefresh()
 		}
 	}
+	if evt.Type == "reconnected" {
+		// This comes for the first connection too, before the start has brought the last
+		// messages: what was known has to be kept until then.
+		b.noteGaps(b.armed.Load())
+	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {
 		log.Error().Err(err).Str("event", evt.Type).Msg("apply event")
 		return
 	}
+	meta.Stored(ctx)
 	if changed {
 		b.requestRefresh()
 	}
+}
+
+// rememberKnown notes how far every conversation reaches at this moment. What is remembered
+// already stays: a connection may bring messages and drop again before they were looked at.
+func (b *backend) rememberKnown() {
+	known, err := meta.NewestKnown(b.ctx, b.db)
+	if err != nil {
+		log.Warn().Err(err).Msg("remember known messages")
+		return
+	}
+	b.gapMu.Lock()
+	defer b.gapMu.Unlock()
+	maps.Copy(known, b.known)
+	b.known = known
+}
+
+// noteGaps notes the conversations that moved on while the program was not connected. With
+// done the connection is complete, and what was remembered before it is let go.
+func (b *backend) noteGaps(done bool) {
+	b.noteMu.Lock()
+	defer b.noteMu.Unlock()
+	b.gapMu.Lock()
+	known := maps.Clone(b.known)
+	b.gapMu.Unlock()
+	noted, err := meta.NoteGaps(b.ctx, b.db, known)
+	if err != nil { // remembered still, for the next time
+		log.Warn().Err(err).Msg("note history gaps")
+		return
+	}
+	b.gapMu.Lock()
+	for _, id := range noted {
+		delete(b.known, id)
+	}
+	if done {
+		b.known = nil
+	}
+	b.gapMu.Unlock()
+	if h := b.hwnd.Load(); h != 0 && len(noted) > 0 {
+		postMsg(h, wmAppGaps, 0, 0) // the conversations on the screen are filled at once
+	}
+}
+
+// fillGap fetches what a conversation on the screen is missing. It is for a conversation
+// being opened, never for each message that arrives: every call may ask for several pages.
+func (b *backend) fillGap(thread store.Thread) {
+	client := b.current()
+	if client == nil {
+		return
+	}
+	go client.FillGap(b.ctx, b.db, thread.ID, func(err error) {
+		if err != nil {
+			log.Warn().Err(err).Msg("fill history gap")
+		}
+		b.requestRefresh()
+	})
 }
 
 // openThread loads older history for a thread and marks it read.

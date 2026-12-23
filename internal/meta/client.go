@@ -30,6 +30,10 @@ import (
 type EventHandler func(ctx context.Context, evt Event)
 
 type Client struct {
+	gaps    gapQueue // whose gap is being filled
+	pagesMu sync.Mutex
+	pages   map[int64]chan historyPage // conversations whose gap is being filled
+
 	mx            *messagix.Client
 	handler       EventHandler
 	user          types.UserInfo
@@ -430,6 +434,9 @@ func toMessagixCookies(sess *session.Cookies) (*cookies.Cookies, error) {
 func (c *Client) onEvent(ctx context.Context, evt any) {
 	if c.handler == nil {
 		return
+	}
+	if tbl, ok := evt.(*table.LSTable); ok {
+		ctx = whenStored(ctx, func() { c.tellPages(tbl) })
 	}
 	switch e := evt.(type) {
 	case *table.LSTable:

@@ -194,6 +194,7 @@ func paneOpen(id int64) {
 	pShowWindow.Call(p.hwnd, swShow)
 	paneLoad(p, true)
 	be.openThread(t, true)
+	be.fillGap(t)
 	paneFront(p)
 	headsSync(false)
 	headsZ()
