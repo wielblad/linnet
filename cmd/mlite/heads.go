@@ -271,19 +271,26 @@ const (
 )
 
 var (
-	typingUntil = map[int64]time.Time{} // conversations where the other person is writing now
-	headPhase   int                     // which of the three dots is lit
+	typingUntil = map[int64]map[int64]time.Time{} // by conversation, who is writing now and until when it is believed
+	headPhase   int                               // which of the three dots is lit
 )
 
 // typingArrived notes that someone is writing, or has stopped. Messenger repeats the news
-// every few seconds while it lasts, so it is believed only for a little while.
-func typingArrived(id int64, active bool) {
+// every few seconds while it lasts, so it is believed only for a little while. In a group
+// one person stopping leaves the others writing.
+func typingArrived(id, who int64, active bool) {
+	before := typingNow(id)
 	if active {
-		typingUntil[id] = time.Now().Add(typingFor)
+		if typingUntil[id] == nil {
+			typingUntil[id] = map[int64]time.Time{}
+		}
+		typingUntil[id][who] = time.Now().Add(typingFor)
 	} else {
-		delete(typingUntil, id)
+		delete(typingUntil[id], who)
 	}
-	typingSync()
+	if active {
+		typingHeard(id, !before && typingNow(id))
+	}
 }
 
 // headDotsTimer keeps the dots turning only while they are really shown somewhere: on a

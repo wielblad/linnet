@@ -17,6 +17,7 @@ type Typing struct {
 	ThreadID int64
 	SenderID int64
 	Active   bool
+	Ended    bool // a message of theirs arrived
 }
 
 func (c *Client) SetTyping(ctx context.Context, thread store.Thread, active bool) error {
@@ -78,11 +79,33 @@ func (c *Client) sendPresence(ctx context.Context) error {
 	return nil
 }
 
+// TypingFromEvent reads who has started or stopped writing. A message arriving says so too:
+// whoever wrote it has finished, and Messenger does not always tell that apart.
 func TypingFromEvent(ctx context.Context, s *store.Store, evt Event) ([]Typing, error) {
+	if evt.live != nil {
+		return []Typing{{ThreadID: evt.live.message.ThreadID, SenderID: evt.live.message.SenderID, Ended: true}}, nil
+	}
 	if evt.Table == nil {
 		return evt.typing, nil
 	}
 	out := make([]Typing, 0, len(evt.Table.LSUpdateTypingIndicator))
+	// The messages first: who is said to be writing in the same news has started again.
+	for _, msg := range evt.Table.LSInsertMessage {
+		if msg == nil {
+			continue
+		}
+		key, err := resolveThreadKey(ctx, s, msg.ThreadKey)
+		if err != nil {
+			return nil, err
+		}
+		// Called before the message is stored. One not newer than what is known of the
+		// conversation comes from history, and says nothing about this moment.
+		if newest, err := s.NewestAt(ctx, key); err != nil {
+			return nil, err
+		} else if msg.TimestampMs > newest {
+			out = append(out, Typing{ThreadID: key, SenderID: msg.SenderId, Ended: true})
+		}
+	}
 	for _, indicator := range evt.Table.LSUpdateTypingIndicator {
 		key, err := resolveThreadKey(ctx, s, indicator.ThreadKey)
 		if err != nil {

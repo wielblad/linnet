@@ -1668,7 +1668,11 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		historyChecked()
 		return 0
 	case wmAppTyping:
-		typingArrived(int64(lp), wp != 0)
+		if lp != 0 { // named in the message itself: for looking at the dots only
+			typingArrived(int64(lp), 0, wp != 0)
+			typingSync()
+		}
+		typingTake()
 		return 0
 	case wmAppAvatar:
 		avatarArrived(int64(lp), wp != 0)
@@ -2193,9 +2197,6 @@ func refresh() {
 	trayRefresh()
 	headsSync(be.armed.Load())
 
-	if notify != nil { // the message being written has arrived
-		typingStopped(notify.ID)
-	}
 	if notify != nil && !lastFromSelf(notify.ID, self) {
 		// The sound, the notification of Windows and the blinking each have their own
 		// switch: turning the notifications off used to silence the sound as well.

@@ -380,18 +380,15 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 	if h := b.hwnd.Load(); h != 0 && err == nil {
 		for _, t := range typing {
 			own := t.SenderID == b.accountID()
-			if typingDebug { // no names and no numbers of people: only what kind of news it was
+			if typingDebug && !t.Ended { // no names and no numbers of people: only what kind of news it was
 				log.Warn().Str("source", evt.Type).Bool("known", t.ThreadID != 0).Bool("own", own).Bool("writing", t.Active).Msg("typing")
 			}
 			if own || t.ThreadID == 0 {
 				continue
 			}
-			active := uintptr(0)
-			if t.Active {
-				active = 1
-				typingWho.Store(t.ThreadID, t.SenderID)
+			if typingNote(t) {
+				postMsg(h, wmAppTyping, 0, 0)
 			}
-			postMsg(h, wmAppTyping, active, uintptr(t.ThreadID))
 		}
 	}
 	switch {

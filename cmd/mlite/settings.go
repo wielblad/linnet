@@ -26,6 +26,8 @@ type config struct {
 	// NoTyping switches off showing that someone is writing, and with it telling the
 	// encrypted chats that the person is here.
 	NoTyping bool `json:"no_typing,omitempty"`
+	// TypingSound plays a quiet sound when someone starts writing in the open conversation.
+	TypingSound bool `json:"typing_sound,omitempty"`
 	// Quiet are the conversations this program does not notify about (its own switch,
 	// separate from muting in Messenger).
 	Quiet []int64 `json:"quiet"`
@@ -152,6 +154,13 @@ func buildSettings() {
 			get: func() bool { return cfg.DND }, set: func(v bool) { cfg.DND = v; trayRefresh() }},
 		{kind: srToggle, title: "Pokazuj, kiedy ktoś pisze", desc: "Trzy kropki w rozmowie i na główce. Czaty szyfrowane mówią o pisaniu tylko aktywnym, więc gdy okno Linneta albo główka jest na ekranie, Linnet zgłasza Messengerowi, że jesteś aktywny.",
 			get: func() bool { return !cfg.NoTyping }, set: func(v bool) { cfg.NoTyping = !v; presenceSync(); typingSync() }},
+		{kind: srToggle, title: "Dźwięk pisania", desc: "Ciche stukanie, gdy ktoś zaczyna pisać w rozmowie, na którą patrzysz.",
+			get: func() bool { return cfg.TypingSound }, set: func(v bool) {
+				cfg.TypingSound = v
+				if v {
+					playTyping()
+				}
+			}},
 		{kind: srHeader, title: "Główki rozmów"},
 		{kind: srToggle, title: "Pokazuj nową wiadomość obok główki", desc: "Krótki dymek na kilka sekund. Przy wyłączonej treści wiadomości mówi tylko, że przyszła nowa.",
 			get: func() bool { return cfg.HeadPreview }, set: func(v bool) { cfg.HeadPreview = v }},
