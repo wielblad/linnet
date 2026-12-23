@@ -1,8 +1,8 @@
 {
-  "version": "0.9.19",
-  "url": "https://raw.githubusercontent.com/wielblad/linnet/29654c6a80b85d46c737e2de7384bd9a055e86c6/release/Linnet-Setup.exe",
-  "size": 30130176,
-  "sha256": "8be6bff4cc7201cb25f5f572b48192dd01a66ac5edda48fb204a9e6764ff3144",
-  "signature": "UllT6inOGGN+yJUist8RFFwaewljBnxI46mJKlpb6R2XmWMtz5n/TD9VuuadJrnQ5395BQSp0r8a2sDs1oymCQ==",
-  "notes": "Po najechaniu na reakcje pod wiadomością widać, kto dał którą emotkę. Zmiana czyjejś reakcji na inną od razu odświeża rozmowę."
+  "version": "0.9.20",
+  "url": "https://raw.githubusercontent.com/wielblad/linnet/4e3df16b1e61a80f61b01b5eabb9d468eb6826e4/release/Linnet-Setup.exe",
+  "size": 30295040,
+  "sha256": "00651d2643336e07ece993dd4e69d7adbae1bff934132e4395e97a5565b1ad2d",
+  "signature": "X0ELC2NtENms46CeYhVbLKqeHGjSjqHMPmo8AuMmMPMlMz/qfLPE2YIn9WiE4fzn87XCKCYUsuwle1U6lA33Aw==",
+  "notes": "Nowa wiadomość od razu robi kropkę, a odczytanie trafia do Messengera, także z innego urządzenia. Brakujące wiadomości dociągają się po otwarciu rozmowy. Kilka zdjęć i plików naraz, wzmianki przez @ w grupach, pewniejsze kropki pisania, starsza historia rozmów szyfrowanych i poprawka znikających główek."
 }
