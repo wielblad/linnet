@@ -985,7 +985,9 @@ func paneProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		switch code := (wp >> 16) & 0xFFFF; code {
 		case enChange:
 			paneInputChanged(p)
+			mentionUpdate()
 		case enSetFocus, enKillFocus:
+			mentionClose()
 			invalidate(hwnd)
 		}
 		return 0

@@ -203,6 +203,7 @@ func main() {
 	registerClass("MliteHead", headProc)
 	registerClass("MlitePeek", peekProc)
 	registerClass("MlitePane", paneProc)
+	registerClass("MliteMention", mentionProc)
 	createMainWindow(!*trayFlag)
 	refresh()
 	if dir := os.Getenv("MLITE_ICONDUMP"); dir != "" {
@@ -241,6 +242,7 @@ func main() {
 		if int32(r) <= 0 {
 			break
 		}
+		mentionPress(&m)
 		if m.message == wmKeyDown && handleKey(&m) {
 			continue
 		}
@@ -258,6 +260,9 @@ func handleKey(m *msgT) bool {
 	if pn.pageEdit != 0 && m.hwnd == pn.pageEdit && (m.wParam == vkReturn || m.wParam == vkEscape) {
 		// the field of a page number: these two keys would not reach it otherwise
 		panelPageDone(m.wParam == vkReturn)
+		return true
+	}
+	if mentionKey(m) {
 		return true
 	}
 	ctrl := keyDown(vkControl)
@@ -1531,8 +1536,10 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 			}
 		case id == idInput && code == enChange:
 			inputChanged()
+			mentionUpdate()
 		case (id == idSearch || id == idInput) && (code == enSetFocus || code == enKillFocus):
 			focusEdit = 0
+			mentionClose()
 			if code == enSetFocus {
 				focusEdit = lp
 			}
@@ -1909,6 +1916,9 @@ func commitRow(idx int, focusInput bool) {
 }
 
 func selectThread(t store.Thread, focusInput bool) {
+	if t.ID != selectedID {
+		mentionClose()
+	}
 	toastGone(t.ID)
 	closeViewer()
 	selClear()
