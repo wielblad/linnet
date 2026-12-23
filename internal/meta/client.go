@@ -53,6 +53,7 @@ type Client struct {
 	connectErr    error
 	stopMu        sync.Mutex
 	stop          func()      // ends this client's own background work when it is disconnected
+	missed        missed      // encrypted messages that could not be read and are waited for
 	here          atomic.Bool // the person is at the program: encrypted chats are told so
 }
 
@@ -269,6 +270,7 @@ func (c *Client) Disconnect() {
 	if stop != nil {
 		stop() // first the watching, then the connections it would otherwise wake again
 	}
+	c.missed.stop()
 	if state, err := c.mx.DumpState(); err == nil && len(state) > 0 {
 		_ = session.SaveState(c.dataDir, state)
 	}

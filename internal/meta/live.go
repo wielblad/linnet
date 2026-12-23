@@ -23,6 +23,7 @@ type Event struct {
 	change   *messageChange
 	receipt  *liveReceipt
 	typing   []Typing
+	resent   string // an encrypted event that is not a message: nothing has to stand for it
 }
 
 type liveReceipt struct {
@@ -38,6 +39,7 @@ type liveMessage struct {
 	message    store.Message
 	threadType table.ThreadType
 	fromMe     bool
+	standIn    bool // it only stands for a message that could not be read
 }
 
 func (c *Client) onE2EEEvent(ctx context.Context, evt any) {
@@ -49,13 +51,22 @@ func (c *Client) onE2EEEvent(ctx context.Context, evt any) {
 		return
 	}
 	switch e := evt.(type) {
+	case *events.UndecryptableMessage:
+		if live, ok := decodeMissed(e); ok {
+			c.missed.wait(e.Info.ID, missedWait, func() {
+				c.handler(ctx, Event{Type: "e2ee_missed", live: &live})
+			})
+		}
 	case *events.FBMessage:
+		c.missed.came(e.Info.ID)
 		if live, ok := decodeLiveMessage(e); ok {
 			c.handler(ctx, Event{Type: "e2ee_message", live: &live})
 		} else if reaction, ok := decodeLiveReaction(e); ok {
-			c.handler(ctx, Event{Type: "e2ee_reaction", reaction: &reaction})
+			c.handler(ctx, Event{Type: "e2ee_reaction", reaction: &reaction, resent: e.Info.ID})
 		} else if change, ok := decodeLiveChange(e); ok {
-			c.handler(ctx, Event{Type: "e2ee_change", change: &change})
+			c.handler(ctx, Event{Type: "e2ee_change", change: &change, resent: e.Info.ID})
+		} else {
+			c.handler(ctx, Event{Type: "e2ee_other", resent: e.Info.ID})
 		}
 	case *events.ChatPresence:
 		if typing, ok := decodeChatPresence(e); ok {
@@ -76,17 +87,9 @@ func decodeLiveMessage(evt *events.FBMessage) (liveMessage, bool) {
 		return liveMessage{}, false
 	}
 	att, link := body.Att, body.Link
-	threadID, err := strconv.ParseInt(evt.Info.Chat.User, 10, 64)
-	if err != nil {
+	threadID, senderID, threadType, ok := livePlace(evt.Info)
+	if !ok {
 		return liveMessage{}, false
-	}
-	senderID, err := strconv.ParseInt(evt.Info.Sender.User, 10, 64)
-	if err != nil {
-		return liveMessage{}, false
-	}
-	threadType := table.ENCRYPTED_OVER_WA_ONE_TO_ONE
-	if evt.Info.Chat.Server == types.GroupServer {
-		threadType = table.ENCRYPTED_OVER_WA_GROUP
 	}
 	return liveMessage{
 		message: store.Message{
@@ -111,6 +114,23 @@ func decodeLiveMessage(evt *events.FBMessage) (liveMessage, bool) {
 	}, true
 }
 
+// livePlace reads from which conversation and from whom an encrypted message came.
+func livePlace(info types.MessageInfo) (threadID, senderID int64, kind table.ThreadType, ok bool) {
+	threadID, err := strconv.ParseInt(info.Chat.User, 10, 64)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	senderID, err = strconv.ParseInt(info.Sender.User, 10, 64)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	kind = table.ENCRYPTED_OVER_WA_ONE_TO_ONE
+	if info.Chat.Server == types.GroupServer {
+		kind = table.ENCRYPTED_OVER_WA_GROUP
+	}
+	return threadID, senderID, kind, true
+}
+
 func decodeReceipt(evt *events.Receipt) (liveReceipt, bool) {
 	if evt.Type != types.ReceiptTypeRead && evt.Type != types.ReceiptTypeReadSelf && evt.Type != types.ReceiptTypeDelivered {
 		return liveReceipt{}, false
@@ -128,11 +148,22 @@ func decodeReceipt(evt *events.Receipt) (liveReceipt, bool) {
 }
 
 func ApplyEvent(ctx context.Context, s *store.Store, evt Event) (bool, error) {
+	if evt.resent != "" {
+		// What could not be read before turned out to be no message.
+		gone, err := s.DropStandIn(ctx, evt.resent, MissedText)
+		if err != nil || (evt.reaction == nil && evt.change == nil) {
+			return gone, err
+		}
+	}
+	if evt.live != nil && evt.live.standIn {
+		return applyStandIn(ctx, s, *evt.live)
+	}
 	switch {
 	case evt.Table != nil:
 		return true, applyLiveTable(ctx, s, evt.Table, evt.self)
 	case evt.live != nil:
-		return true, applyLiveMessage(ctx, s, *evt.live)
+		// Whole or not at all: a stand-in must not come between the conversation and the message.
+		return true, s.InTx(ctx, func(s *store.Store) error { return applyLiveMessage(ctx, s, *evt.live) })
 	case evt.reaction != nil:
 		return true, s.SetReaction(ctx, *evt.reaction)
 	case evt.change != nil:
