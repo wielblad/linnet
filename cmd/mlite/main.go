@@ -704,7 +704,7 @@ func layout() {
 	lay.bar = rect{}
 	if compose.mode != cmNone && hasSel {
 		barH := sp(36)
-		if composeThumb() != 0 { // a picture waiting to be sent shows itself
+		if composeHasTiles() { // a picture waiting to be sent shows itself
 			barH = composeThumbSide() + dp(8)
 		}
 		compH += barH + dp(6)
@@ -868,10 +868,7 @@ func paintMain(target uintptr) {
 			field(lay.input, focusEdit == hInput)
 			if compose.mode != cmNone {
 				g.pill(lay.bar.left, lay.bar.top+dp(2), dp(3), lay.bar.bottom-lay.bar.top-dp(4), pal.accent)
-				if img := composeThumb(); img != 0 {
-					s := composeThumbSide()
-					g.image(img, lay.bar.left+dp(12), (lay.bar.top+lay.bar.bottom-s)/2, s, s)
-				}
+				composeTiles(g, lay.bar)
 			}
 			hdrPhoto = threadAvatar(g, t, lay.header.left+hx+dp(14), lay.header.top+(lay.header.bottom-lay.header.top-dp(36))/2, dp(36), pal.card)
 		}
@@ -913,10 +910,7 @@ func paintMain(target uintptr) {
 			b := lay.bar
 			title, excerpt := composeLabels()
 			mid := (b.top + b.bottom) / 2
-			tx := b.left + dp(12)
-			if composeThumb() != 0 {
-				tx += composeThumbSide() + dp(12)
-			}
+			tx := composeTilesText(c, b)
 			c.font(fnt.smallSemi)
 			c.text(title, rect{tx, mid - sp(17), b.right - dp(40), mid}, pal.accentText, dtSingleLine|dtVCenter|dtEndEllipsis)
 			c.font(fnt.small)
@@ -1630,6 +1624,7 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		} else if tabsClick(x, y) {
 		} else if h := compose.closeHit; compose.mode != cmNone && x >= h.left && x < h.right && y >= h.top && y < h.bottom {
 			cancelCompose()
+		} else if composeTileClick(x, y) {
 		} else if b := lay.back; lay.chat && x >= b.left && x < b.right && y >= b.top && y < b.bottom {
 			goBack()
 		} else if onStrip(x, y) && stripDo != nil {
@@ -1972,7 +1967,7 @@ func doSend() {
 			return
 		}
 	case cmFile:
-		if !be.sendFile(t, compose.file) {
+		if !be.sendFiles(t, compose.files...) {
 			return
 		}
 		if text != "" && !be.send(t, text, store.Message{}) {

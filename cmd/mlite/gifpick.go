@@ -716,7 +716,7 @@ func (b *backend) sendGIF(thread store.Thread, g meta.GIF) bool {
 			b.notice("Nie udało się pobrać GIF-a.")
 			return
 		}
-		b.sendFile(thread, path)
+		b.sendFiles(thread, path)
 	}()
 	return true
 }
