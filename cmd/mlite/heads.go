@@ -696,6 +696,20 @@ func openHead(h *head) {
 	selectThread(t, true)
 }
 
+// headPressLost ends a press that was never let go over the head: another window took the
+// mouse. Without this the head counted as carried from then on. It followed the pointer with
+// no button down, and no head was put back in its place or shown again if it had been lost.
+func headPressLost(h *head) {
+	if !h.down {
+		return
+	}
+	h.down = false
+	if h.dragging { // it stays where it has been carried to, and is tied to nothing
+		h.dragging = false
+		headPutDown(h)
+	}
+}
+
 func headProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 	h := headByWnd[hwnd]
 	if h == nil {
@@ -713,6 +727,10 @@ func headProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		pSetCapture.Call(hwnd)
 		return 0
 	case wmMouseMove:
+		if h.down && wp&1 == 0 { // let go where this window could not hear of it
+			headPressLost(h)
+			pReleaseCapture.Call()
+		}
 		if !h.down {
 			return 0
 		}
@@ -770,6 +788,9 @@ func headProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		default:
 			openHead(h)
 		}
+		return 0
+	case wmCaptureChanged:
+		headPressLost(h)
 		return 0
 	case wmRButtonUp:
 		headMenu(h)

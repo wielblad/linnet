@@ -580,6 +580,11 @@ func headDragged(h *head) {
 			groupJoin(h.id, to)
 		}
 	}
+	headPutDown(h)
+}
+
+// headPutDown leaves a head, with its group, where it has been carried to.
+func headPutDown(h *head) {
 	entitySettle(h.id)
 	for _, o := range heads {
 		o.target = false
