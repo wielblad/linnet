@@ -154,6 +154,16 @@ WHERE thread_id = ? AND contact_id != ? ORDER BY contact_id`, threadID, selfID)
 // with that message as the preview. The server's own "last activity" of an encrypted chat
 // can be days behind, which would sort the chat far too low.
 func (s *Store) RepairThreadActivity(ctx context.Context) error {
+	return s.repairActivity(ctx, "")
+}
+
+// TouchThread does the same for one thread, after a message was stored in it. Without this
+// a message that arrives live leaves the thread as old, and as read, as it was.
+func (s *Store) TouchThread(ctx context.Context, threadID int64) error {
+	return s.repairActivity(ctx, " AND threads.id = ?", threadID)
+}
+
+func (s *Store) repairActivity(ctx context.Context, only string, args ...any) error {
 	_, err := s.q.ExecContext(ctx, `
 UPDATE threads SET
 	last_preview = COALESCE((
@@ -165,7 +175,7 @@ UPDATE threads SET
 		ORDER BY m.timestamp_ms DESC, m.id DESC LIMIT 1), last_preview),
 	updated_at_ms = (SELECT MAX(m.timestamp_ms) FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0)
 WHERE updated_at_ms < (SELECT MAX(m.timestamp_ms) FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0)
-`)
+`+only, args...)
 	if err != nil {
 		return fmt.Errorf("repair thread activity: %w", err)
 	}

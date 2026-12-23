@@ -100,6 +100,7 @@ func (b *backend) sendVoice(thread store.Thread, path string, ms int64, wave []f
 				}
 			}
 			_ = b.db.UpsertMessage(b.ctx, sent)
+			_ = b.db.TouchThread(b.ctx, thread.ID)
 			_ = b.db.SetLastRead(b.ctx, thread.ID, at)
 		}
 		return nil

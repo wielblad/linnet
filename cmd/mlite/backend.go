@@ -422,6 +422,10 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		if b.armed.Load() {
 			b.setStatus("Połączono")
 		}
+		if evt.Type == "reconnected" { // what was read while the connection was down is told now
+			b.mediaRetry.Store(true)
+			b.requestRefresh()
+		}
 	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 type Event struct {
 	Type     string
 	Table    *table.LSTable
+	self     int64 // the account the table was sent to
 	Err      error
 	live     *liveMessage
 	reaction *store.Reaction
@@ -129,7 +130,7 @@ func decodeReceipt(evt *events.Receipt) (liveReceipt, bool) {
 func ApplyEvent(ctx context.Context, s *store.Store, evt Event) (bool, error) {
 	switch {
 	case evt.Table != nil:
-		return true, ApplyTable(ctx, s, evt.Table)
+		return true, applyLiveTable(ctx, s, evt.Table, evt.self)
 	case evt.live != nil:
 		return true, applyLiveMessage(ctx, s, *evt.live)
 	case evt.reaction != nil:
