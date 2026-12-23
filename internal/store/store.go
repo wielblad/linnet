@@ -224,7 +224,10 @@ CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages(thread_id, timestamp_m
 			}
 		}
 	}
-	return s.migratePeople(ctx)
+	if err := s.migratePeople(ctx); err != nil {
+		return err
+	}
+	return s.migrateGaps(ctx)
 }
 
 func isDuplicateColumn(err error) bool {
