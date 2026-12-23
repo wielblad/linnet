@@ -456,17 +456,47 @@ func (b *backend) openThread(thread store.Thread, markRead bool) {
 			log.Warn().Err(err).Msg("sync thread history")
 		}
 		if markRead && !b.noRead {
-			if fresh, err := b.db.GetThread(b.ctx, thread.ID); err == nil && !b.refused(fresh) {
-				if err := client.MarkRead(b.ctx, b.db, fresh); err != nil {
-					log.Warn().Err(err).Msg("mark read")
-					if errors.Is(err, meta.ErrRefused) {
-						b.refusedRead.Store(fresh.ID, fresh.UpdatedAt.UnixMilli())
-					}
-				}
-			}
+			b.markRead(client, thread.ID)
 		}
 		b.requestRefresh()
 	}()
+}
+
+// markReadAgain are the waits before asking again when marking read failed on the way.
+var markReadAgain = []time.Duration{5 * time.Second, 30 * time.Second}
+
+// markRead marks the conversation read as it stands now. A failure on the way is tried again
+// a few times, a refusal is not. A message that comes meanwhile ends it: whether that one
+// was seen is not known here.
+func (b *backend) markRead(client *meta.Client, id int64) {
+	var seen time.Time
+	for try := 0; ; try++ {
+		fresh, err := b.db.GetThread(b.ctx, id)
+		if err != nil || b.refused(fresh) || (try > 0 && !fresh.UpdatedAt.Equal(seen)) {
+			return
+		}
+		seen = fresh.UpdatedAt
+		if err = client.MarkRead(b.ctx, b.db, fresh); err == nil {
+			return
+		}
+		log.Warn().Err(err).Msg("mark read")
+		if errors.Is(err, meta.ErrRefused) {
+			b.refusedRead.Store(fresh.ID, fresh.UpdatedAt.UnixMilli())
+			return
+		}
+		if try == len(markReadAgain) {
+			return
+		}
+		b.requestRefresh()
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-time.After(markReadAgain[try]):
+		}
+		if b.current() != client {
+			return // logged in again since: a new connection asks for itself
+		}
+	}
 }
 
 // searchPeople asks Messenger for people and groups matching the query.

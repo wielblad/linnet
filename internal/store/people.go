@@ -158,7 +158,8 @@ func (s *Store) RepairThreadActivity(ctx context.Context) error {
 }
 
 // TouchThread does the same for one thread, after a message was stored in it. Without this
-// a message that arrives live leaves the thread as old, and as read, as it was.
+// a message that arrives live leaves the thread as old, and as read, as it was. A message
+// that could not be sent does not count: nobody else has it.
 func (s *Store) TouchThread(ctx context.Context, threadID int64) error {
 	return s.repairActivity(ctx, " AND threads.id = ?", threadID)
 }
@@ -171,10 +172,10 @@ UPDATE threads SET
 			WHEN m.text != '' THEN m.text
 			WHEN m.media_kind != '' THEN '[' || m.media_kind || ']'
 			ELSE threads.last_preview END
-		FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0
+		FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0 AND m.error = ''
 		ORDER BY m.timestamp_ms DESC, m.id DESC LIMIT 1), last_preview),
-	updated_at_ms = (SELECT MAX(m.timestamp_ms) FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0)
-WHERE updated_at_ms < (SELECT MAX(m.timestamp_ms) FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0)
+	updated_at_ms = (SELECT MAX(m.timestamp_ms) FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0 AND m.error = '')
+WHERE updated_at_ms < (SELECT MAX(m.timestamp_ms) FROM messages m WHERE m.thread_id = threads.id AND m.pending = 0 AND m.error = '')
 `+only, args...)
 	if err != nil {
 		return fmt.Errorf("repair thread activity: %w", err)
