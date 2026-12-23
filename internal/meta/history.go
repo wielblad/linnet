@@ -33,6 +33,7 @@ const (
 	// olderEmptyPages is how many pages in a row may bring nothing to show before the reader
 	// is handed back the wheel: records the program does not show still fill a page.
 	olderEmptyPages = 5
+	olderStalledMax = 3 // attempts, in one run of the program, at a place the server does not move back from
 )
 
 // ErrHistoryLocked says that the older messages of an encrypted chat cannot be asked for:
@@ -267,7 +268,11 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 	if cur, ok := c.historyCursor[thread.ID]; ok && cur > 0 && cur < timestamp {
 		timestamp = cur
 	}
+	stalled := c.olderStalled[thread.ID]
 	c.historyMu.Unlock()
+	if stalled >= olderStalledMax { // not asked over and over about the same place
+		return false, fmt.Errorf("older encrypted messages %d: the server did not move back %d times", thread.ID, stalled)
+	}
 	remember := func(at int64) {
 		c.historyMu.Lock()
 		if c.historyCursor == nil {
@@ -282,7 +287,7 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 	}
 	threadID := strconv.FormatInt(thread.ID, 10)
 	isGroup := table.ThreadType(thread.ThreadType) == table.ENCRYPTED_OVER_WA_GROUP
-	learned, nudged := false, false
+	nudged := false
 	for page := 0; page < olderEmptyPages; page++ {
 		if page > 0 {
 			select {
@@ -329,18 +334,29 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		moved := false
 		if after, err := s.OldestMessage(ctx, thread.ID); err == nil && after.Timestamp.UnixMilli() < oldestMS {
 			moved = true
+			c.historyMu.Lock()
+			delete(c.olderStalled, thread.ID)
+			c.historyMu.Unlock()
 		}
-		if !more && !moved && !learned && len(device.Epochs) > epochs {
+		if !more && len(device.Epochs) > epochs {
 			// The server looks only through the periods whose keys it is told are here, and
 			// this answer has just brought a new one: "nothing older" was said without it.
-			learned = true
+			if moved {
+				remember(0)
+				return true, nil
+			}
 			continue
 		}
 		verdict, cursor, again := olderVerdict(more, next, timestamp, moved)
 		if again && (next <= 0 || next >= timestamp) {
 			// The server has more but did not move back. A moment earlier may help once.
 			if nudged {
-				remember(0)
+				c.historyMu.Lock()
+				if c.olderStalled == nil {
+					c.olderStalled = map[int64]int{}
+				}
+				c.olderStalled[thread.ID]++
+				c.historyMu.Unlock()
 				return false, fmt.Errorf("older encrypted messages %d: the server has more but does not move back", thread.ID)
 			}
 			nudged = true
