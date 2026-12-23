@@ -282,6 +282,7 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 	}
 	threadID := strconv.FormatInt(thread.ID, 10)
 	isGroup := table.ThreadType(thread.ThreadType) == table.ENCRYPTED_OVER_WA_GROUP
+	learned, nudged := false, false
 	for page := 0; page < olderEmptyPages; page++ {
 		if page > 0 {
 			select {
@@ -294,6 +295,7 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		if err != nil {
 			return false, fmt.Errorf("fetch encrypted history %d: %w", thread.ID, err)
 		}
+		epochs := len(device.Epochs)
 		if rangeResp.Epochs != nil && len(rangeResp.Epochs.Edges) > 0 {
 			updated, err := device.WithEpochs(rangeResp.Epochs)
 			if err != nil {
@@ -304,7 +306,9 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 			}
 			device = updated
 		}
-		messages, err := rangeResp.Decrypt(device, threadID, c.AccountID(), isGroup)
+		messages, err := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
+			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
+		})
 		if err != nil {
 			return false, fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, err)
 		}
@@ -326,12 +330,31 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		if after, err := s.OldestMessage(ctx, thread.ID); err == nil && after.Timestamp.UnixMilli() < oldestMS {
 			moved = true
 		}
+		if !more && !moved && !learned && len(device.Epochs) > epochs {
+			// The server looks only through the periods whose keys it is told are here, and
+			// this answer has just brought a new one: "nothing older" was said without it.
+			learned = true
+			continue
+		}
 		verdict, cursor, again := olderVerdict(more, next, timestamp, moved)
+		if again && (next <= 0 || next >= timestamp) {
+			// The server has more but did not move back. A moment earlier may help once.
+			if nudged {
+				remember(0)
+				return false, fmt.Errorf("older encrypted messages %d: the server has more but does not move back", thread.ID)
+			}
+			nudged = true
+		}
 		remember(cursor)
 		if !again {
+			if !verdict {
+				// Written down always: shown as the beginning too early, this tells it.
+				log.Warn().Int("records", len(rangeResp.Messages)).Int("stored", stored).Int("new_keys", len(device.Epochs)-epochs).
+					Bool("has_more_before", more).Msg("an encrypted conversation has reached its beginning")
+			}
 			return verdict, nil
 		}
-		timestamp = next
+		timestamp = cursor
 	}
 	return true, nil // pages of nothing to show, and more behind them: the reader may go on
 }
@@ -344,12 +367,39 @@ func olderVerdict(more bool, next, asked int64, moved bool) (verdict bool, curso
 	switch {
 	case !more: // the server says this was the first page of the conversation
 		return false, 0, false
+	case (next <= 0 || next >= asked) && moved: // the next page starts before what has just come
+		return true, 0, false
 	case next <= 0 || next >= asked: // the server did not move back: the same page would come again
-		return moved, 0, false
+		return true, asked - 1, true
 	case moved:
 		return true, next, false
 	}
 	return true, next, true
+}
+
+// decryptPage opens the messages of a page. One that cannot be opened used to stop the whole
+// page, and with it everything older in the conversation: it is left out, unless none opens.
+func decryptPage(page *securehistory.MessageRange, open func(*securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error)) ([]*securehistory.DecryptedMessage, error) {
+	messages, err := open(page)
+	if err == nil || len(page.Messages) < 2 {
+		return messages, err
+	}
+	failed := 0
+	for i := range page.Messages {
+		one := *page
+		one.Messages = page.Messages[i : i+1]
+		got, oneErr := open(&one)
+		if oneErr != nil {
+			failed++
+			continue
+		}
+		messages = append(messages, got...)
+	}
+	if len(messages) == 0 {
+		return nil, err
+	}
+	log.Warn().Err(err).Int("left_out", failed).Int("opened", len(messages)).Msg("some messages of an encrypted page could not be opened")
+	return messages, nil
 }
 
 func (c *Client) fetchOlderSocket(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
@@ -492,7 +542,9 @@ func (c *Client) syncEncryptedPages(ctx context.Context, s *store.Store, thread 
 			}
 			device = updated
 		}
-		messages, err := rangeResp.Decrypt(device, threadID, c.AccountID(), isGroup)
+		messages, err := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
+			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
+		})
 		if err != nil {
 			return fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, err)
 		}
