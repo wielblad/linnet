@@ -8,7 +8,7 @@ import (
 )
 
 // gapLookBack is how far back gaps left by earlier versions are looked for.
-const gapLookBack = 60 * 24 * time.Hour
+const gapLookBack = 14 * 24 * time.Hour
 
 // Gap is a stretch of a conversation the store may be missing messages from: what was
 // written while the program was not connected. Everything up to AfterMS and from BeforeMS

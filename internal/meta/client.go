@@ -30,7 +30,7 @@ import (
 type EventHandler func(ctx context.Context, evt Event)
 
 type Client struct {
-	fillMu  sync.Mutex // held while a gap is being filled
+	gaps    gapQueue // whose gap is being filled
 	pagesMu sync.Mutex
 	pages   map[int64]chan historyPage // conversations whose gap is being filled
 

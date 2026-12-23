@@ -493,15 +493,12 @@ func (b *backend) fillGap(thread store.Thread) {
 	if client == nil {
 		return
 	}
-	go func() {
-		asked, err := client.FillGap(b.ctx, b.db, thread)
+	go client.FillGap(b.ctx, b.db, thread.ID, func(err error) {
 		if err != nil {
 			log.Warn().Err(err).Msg("fill history gap")
 		}
-		if asked {
-			b.requestRefresh()
-		}
-	}()
+		b.requestRefresh()
+	})
 }
 
 // openThread loads older history for a thread and marks it read.

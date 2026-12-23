@@ -80,35 +80,55 @@ type historyPage struct {
 	at    int64 // when nothing older was found: the time that was asked about
 }
 
-// FillGap fetches the messages missing from a conversation and reports whether it asked for any.
-func (c *Client) FillGap(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
-	if err := c.waitReady(ctx); err != nil {
-		return false, err
+// FillGap fetches the messages missing from a conversation that has just been opened. When
+// another is being filled it only waits for its turn, and that call takes care of it. After
+// each conversation done is told what came of it.
+func (c *Client) FillGap(ctx context.Context, s *store.Store, threadID int64, done func(error)) {
+	if _, ok, err := s.ThreadGap(ctx, threadID); err != nil || !ok {
+		return // nothing to ask for, so nothing to wait for
 	}
-	if table.ThreadType(thread.ThreadType).IsWhatsApp() {
-		return false, nil
+	if err := c.waitReady(ctx); err != nil || !c.gaps.enter(threadID, time.Now()) {
+		return
 	}
-	gap, ok, err := s.ThreadGap(ctx, thread.ID)
+	for id := threadID; id != 0; {
+		err := c.fillThread(ctx, s, id)
+		done(err)
+		var until time.Time
+		if err != nil {
+			until = time.Now().Add(gapRestFailed)
+		} else if _, open, err := s.ThreadGap(ctx, id); err != nil || open {
+			until = time.Now().Add(gapRest)
+		}
+		id = c.gaps.next(until)
+		if id != 0 {
+			select {
+			case <-ctx.Done(): // the rest fail at once
+			case <-time.After(gapPageDelay):
+			}
+		}
+	}
+}
+
+func (c *Client) fillThread(ctx context.Context, s *store.Store, threadID int64) error {
+	gap, ok, err := s.ThreadGap(ctx, threadID)
 	if err != nil || !ok {
-		return false, err
+		return err
 	}
-	c.fillMu.Lock() // one conversation at a time, however many are opened
-	defer c.fillMu.Unlock()
-	if gap, ok, err = s.ThreadGap(ctx, thread.ID); err != nil || !ok {
-		return false, err // filled while this one waited
-	}
-	pages, ok := c.watchPages(thread.ID)
-	if !ok { // being filled already
-		return false, nil
-	}
-	defer c.unwatchPages(thread.ID)
-	oldest, err := s.OldestMessage(ctx, thread.ID)
+	pages := c.watchPages(threadID)
+	defer c.unwatchPages(threadID)
+	oldest, err := s.OldestMessage(ctx, threadID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	floor := min(gap.AfterMS, oldest.Timestamp.UnixMilli())
-	return true, fillGap(ctx, s, gap, gapPageDelay, func(beforeMS int64, beforeID string) (historyPage, error) {
-		return c.fetchPage(ctx, s, gap.ThreadID, floor, beforeMS, beforeID, pages)
+	return fillGap(ctx, s, gap, gapPageDelay, func(beforeMS int64, beforeID string) (historyPage, error) {
+		if err := ctx.Err(); err != nil {
+			return historyPage{}, err
+		}
+		if !c.gaps.page(time.Now()) {
+			return historyPage{}, errors.New("fill history gap: enough asked for in this hour")
+		}
+		return c.fetchPage(ctx, s, threadID, floor, beforeMS, beforeID, pages)
 	})
 }
 
@@ -222,18 +242,15 @@ func pageOf(tbl *table.LSTable, threadID int64) (historyPage, bool) {
 	return historyPage{}, false
 }
 
-func (c *Client) watchPages(threadID int64) (<-chan historyPage, bool) {
+func (c *Client) watchPages(threadID int64) <-chan historyPage {
 	c.pagesMu.Lock()
 	defer c.pagesMu.Unlock()
-	if _, busy := c.pages[threadID]; busy {
-		return nil, false
-	}
 	if c.pages == nil {
 		c.pages = map[int64]chan historyPage{}
 	}
 	ch := make(chan historyPage, 8)
 	c.pages[threadID] = ch
-	return ch, true
+	return ch
 }
 
 func (c *Client) unwatchPages(threadID int64) {

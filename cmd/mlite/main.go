@@ -1709,8 +1709,9 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		pDestroyWindow.Call(hMain)
 		return 0
 	case wmAppGaps:
-		if t, ok := threadByID(selectedID); ok {
-			be.fillGap(t)
+		vis, _, _ := pIsWindowVisible.Call(hMain)
+		if t, ok := threadByID(selectedID); ok && vis != 0 {
+			be.fillGap(t) // hidden, it waits until it is opened
 		}
 		for _, p := range panes {
 			be.fillGap(p.thread)

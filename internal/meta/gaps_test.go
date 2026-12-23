@@ -179,7 +179,7 @@ func TestPageIsToldOnceStored(t *testing.T) {
 			Stored(ctx)
 		}
 	}}
-	pages, _ := c.watchPages(42)
+	pages := c.watchPages(42)
 	tbl := &table.LSTable{LSInsertNewMessageRange: []*table.LSInsertNewMessageRange{{ThreadKey: 42, MinTimestampMs: 5, MinMessageId: "m"}}}
 	c.onEvent(context.Background(), tbl)
 	if len(pages) != 0 {
@@ -195,13 +195,7 @@ func TestPageIsToldOnceStored(t *testing.T) {
 func TestPagesAreToldToTheOneWaiting(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
-	pages, ok := c.watchPages(42)
-	if !ok {
-		t.Fatal("not watched")
-	}
-	if _, twice := c.watchPages(42); twice {
-		t.Error("the same gap is filled twice at once")
-	}
+	pages := c.watchPages(42)
 	c.tellPages(&table.LSTable{LSInsertNewMessageRange: []*table.LSInsertNewMessageRange{
 		{ThreadKey: 7, MinTimestampMs: 1}, {ThreadKey: 42, MinTimestampMs: 5, MinMessageId: "m", HasMoreBefore: true}}})
 	if len(pages) != 1 {
@@ -215,7 +209,7 @@ func TestPagesAreToldToTheOneWaiting(t *testing.T) {
 		t.Errorf("end of the conversation, asked before 5: %+v", p)
 	}
 	c.unwatchPages(42)
-	if _, ok := c.watchPages(42); !ok {
-		t.Error("still taken")
+	if len(c.pages) != 0 {
+		t.Error("still watched")
 	}
 }
