@@ -26,6 +26,7 @@ var (
 	pSetCapture           = user32.NewProc("SetCapture")
 	pReleaseCapture       = user32.NewProc("ReleaseCapture")
 	pGetCapture           = user32.NewProc("GetCapture")
+	pGetAsyncKeyState     = user32.NewProc("GetAsyncKeyState")
 	pSystemParametersInfo = user32.NewProc("SystemParametersInfoW")
 	pGdipFillEllipseA     = pGdipFillEllipseI
 )
@@ -354,6 +355,11 @@ func headSeenBy(id int64) bool {
 // headsSync creates, removes and redraws the heads so they match the pinned list and the unread counts.
 // announce allows the short look at a new message.
 func headsSync(announce bool) {
+	for _, h := range heads {
+		if h.down && !headHeld(h) {
+			headPressLost(h)
+		}
+	}
 	defer presenceSync() // heads coming and going change whether the person is here
 	groupsLayout()       // the heads of a group follow its first one, whatever was read from the settings
 	if !headsSettled && len(cfg.Heads) > 0 {
@@ -367,11 +373,6 @@ func headsSync(announce bool) {
 	var bump []int64
 	dragging := false
 	for _, h := range heads {
-		if h.down { // pressed only as long as the mouse is really its own
-			if owner, _, _ := pGetCapture.Call(); owner != h.hwnd {
-				headLetGo(h)
-			}
-		}
 		dragging = dragging || h.down
 	}
 	want := map[int64]bool{}
@@ -703,6 +704,18 @@ func openHead(h *head) {
 		return
 	}
 	selectThread(t, true)
+}
+
+// headHeld reports whether the head is really pressed: the mouse is its own and a button is
+// down. Windows does not always tell a window that is not in front that it was released.
+func headHeld(h *head) bool {
+	const left, right = 0x01, 0x02 // as they are on the mouse, which may be set up the other way round
+	if owner, _, _ := pGetCapture.Call(); owner != h.hwnd {
+		return false
+	}
+	l, _, _ := pGetAsyncKeyState.Call(left)
+	r, _, _ := pGetAsyncKeyState.Call(right)
+	return (l|r)&0x8000 != 0
 }
 
 // headLetGo only forgets that the head is held, and what it was held over.
