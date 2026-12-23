@@ -154,11 +154,12 @@ func ApplyEvent(ctx context.Context, s *store.Store, evt Event) (bool, error) {
 			return gone, err
 		}
 	}
+	if evt.live != nil && evt.live.standIn {
+		return applyStandIn(ctx, s, *evt.live)
+	}
 	switch {
 	case evt.Table != nil:
 		return true, ApplyTable(ctx, s, evt.Table)
-	case evt.live != nil && evt.live.standIn:
-		return applyStandIn(ctx, s, *evt.live)
 	case evt.live != nil:
 		return true, applyLiveMessage(ctx, s, *evt.live)
 	case evt.reaction != nil:
