@@ -35,35 +35,38 @@ func TestOlderVerdict(t *testing.T) {
 	}
 }
 
-// One message that cannot be opened must not take the rest of its page with it.
+// One message that cannot be opened must not take the rest of its page with it, and a
+// missing key is told apart from a broken message.
 func TestDecryptPage(t *testing.T) {
-	broken := errors.New("broken")
-	bad := map[*securehistory.ArchiveMessage]bool{}
+	bad := map[*securehistory.ArchiveMessage]error{}
 	open := func(p *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
 		var out []*securehistory.DecryptedMessage
 		for _, m := range p.Messages {
-			if bad[m] {
-				return nil, broken
+			if bad[m] != nil {
+				return nil, bad[m]
 			}
 			out = append(out, &securehistory.DecryptedMessage{})
 		}
 		return out, nil
 	}
-	page := &securehistory.MessageRange{Messages: []*securehistory.ArchiveMessage{{}, {}, {}, {}}}
-	for n, want := range []int{4, 3, 2, 1, 0} {
-		if n > 0 {
-			bad[page.Messages[n-1]] = true
-		}
+	page := &securehistory.MessageRange{Messages: []*securehistory.ArchiveMessage{{}, {}, {}}}
+	check := func(what string, want int, noKey bool) {
+		t.Helper()
 		got, err := decryptPage(page, open)
-		if len(got) != want || (err != nil) != (want == 0) {
-			t.Errorf("%d broken: %d opened, err %v", n, len(got), err)
+		if len(got) != want || (err != nil) != noKey {
+			t.Errorf("%s: %d opened, err %v", what, len(got), err)
 		}
 	}
-	if len(page.Messages) != 4 {
+	check("whole", 3, false)
+	bad[page.Messages[0]] = errors.New("invalid Messenger Minos message: broken")
+	check("one broken", 2, false)
+	bad[page.Messages[1]] = errors.New("missing Messenger archive message epoch")
+	check("one broken, one without its period", 1, true)
+	bad[page.Messages[1]] = errors.New("missing or mismatched Messenger Minos message key")
+	check("one broken, one without its key", 1, true)
+	bad[page.Messages[1]], bad[page.Messages[2]] = bad[page.Messages[0]], bad[page.Messages[0]]
+	check("all broken", 0, false)
+	if len(page.Messages) != 3 {
 		t.Error("the page itself was changed")
-	}
-	// The last page of a conversation may hold one message only.
-	if got, err := decryptPage(&securehistory.MessageRange{Messages: page.Messages[:1]}, open); len(got) != 0 || err != nil {
-		t.Errorf("a single broken message: %d opened, err %v", len(got), err)
 	}
 }

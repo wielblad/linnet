@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -33,7 +34,7 @@ const (
 	// olderEmptyPages is how many pages in a row may bring nothing to show before the reader
 	// is handed back the wheel: records the program does not show still fill a page.
 	olderEmptyPages = 5
-	pageUnopened    = 4 // this many messages and none of them opened: the key is at fault
+	olderKeyTries   = 2 // attempts, in one run of the program, to get a key that is missing before going on without it
 	olderStalledMax = 3 // attempts, in one run of the program, at a place the server does not move back from
 )
 
@@ -312,11 +313,12 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 			}
 			device = updated
 		}
-		messages, err := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
+		messages, noKey := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
 			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
 		})
-		if err != nil {
-			return false, fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, err)
+		if noKey != nil && len(device.Epochs) == epochs && c.olderCount(&c.olderNoKey, thread.ID) <= olderKeyTries {
+			// Nothing is kept: the next attempt starts from the same place.
+			return false, fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, noKey)
 		}
 		stored := 0
 		if err := s.InTx(ctx, func(s *store.Store) error {
@@ -335,29 +337,23 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		moved := false
 		if after, err := s.OldestMessage(ctx, thread.ID); err == nil && after.Timestamp.UnixMilli() < oldestMS {
 			moved = true
+		}
+		if moved || (more && next > 0 && next < timestamp-1) { // it did move back; a nudge alone is not that
 			c.historyMu.Lock()
 			delete(c.olderStalled, thread.ID)
 			c.historyMu.Unlock()
 		}
-		if !more && len(device.Epochs) > epochs {
+		if len(device.Epochs) > epochs {
 			// The server looks only through the periods whose keys it is told are here, and
-			// this answer has just brought a new one: "nothing older" was said without it.
-			if moved {
-				remember(0)
-				return true, nil
-			}
+			// this answer has just brought a new one: what it holds was said without it. The
+			// same question once more, now with the key.
 			continue
 		}
 		verdict, cursor, again := olderVerdict(more, next, timestamp, moved)
 		if again && (next <= 0 || next >= timestamp) {
 			// The server has more but did not move back. A moment earlier may help once.
 			if nudged {
-				c.historyMu.Lock()
-				if c.olderStalled == nil {
-					c.olderStalled = map[int64]int{}
-				}
-				c.olderStalled[thread.ID]++
-				c.historyMu.Unlock()
+				c.olderCount(&c.olderStalled, thread.ID)
 				return false, fmt.Errorf("older encrypted messages %d: the server has more but does not move back", thread.ID)
 			}
 			nudged = true
@@ -374,6 +370,17 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		timestamp = cursor
 	}
 	return true, nil // pages of nothing to show, and more behind them: the reader may go on
+}
+
+// olderCount adds one to what is counted for a conversation.
+func (c *Client) olderCount(counts *map[int64]int, id int64) int {
+	c.historyMu.Lock()
+	defer c.historyMu.Unlock()
+	if *counts == nil {
+		*counts = map[int64]int{}
+	}
+	(*counts)[id]++
+	return (*counts)[id]
 }
 
 // olderVerdict decides what one page of older encrypted messages means: whether the
@@ -395,12 +402,13 @@ func olderVerdict(more bool, next, asked int64, moved bool) (verdict bool, curso
 }
 
 // decryptPage opens the messages of a page. One that cannot be opened used to stop the whole
-// page, and with it everything older in the conversation: it is left out. Where none opens and
-// there are more than a few, a key is missing rather than a message broken: that is a failure.
-func decryptPage(page *securehistory.MessageRange, open func(*securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error)) ([]*securehistory.DecryptedMessage, error) {
+// page, and with it everything older in the conversation: a broken one is left out. Where a
+// key is missing the message may open later, so the first such error is returned as well,
+// beside what did open.
+func decryptPage(page *securehistory.MessageRange, open func(*securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error)) (messages []*securehistory.DecryptedMessage, noKey error) {
 	messages, err := open(page)
 	if err == nil {
-		return messages, err
+		return messages, nil
 	}
 	failed := 0
 	for i := range page.Messages {
@@ -409,15 +417,22 @@ func decryptPage(page *securehistory.MessageRange, open func(*securehistory.Mess
 		got, oneErr := open(&one)
 		if oneErr != nil {
 			failed++
+			if noKey == nil && keyMissing(oneErr) {
+				noKey = oneErr
+			}
 			continue
 		}
 		messages = append(messages, got...)
 	}
-	if len(messages) == 0 && failed >= pageUnopened {
-		return nil, err
-	}
-	log.Warn().Err(err).Int("left_out", failed).Int("opened", len(messages)).Msg("some messages of an encrypted page could not be opened")
-	return messages, nil
+	log.Warn().Err(err).Int("unopened", failed).Int("opened", len(messages)).Msg("some messages of an encrypted page could not be opened")
+	return messages, noKey
+}
+
+// keyMissing tells a message whose key or period is not known here from a broken one. The
+// library names them only in words.
+func keyMissing(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "key") || strings.Contains(text, "epoch")
 }
 
 func (c *Client) fetchOlderSocket(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
@@ -560,12 +575,9 @@ func (c *Client) syncEncryptedPages(ctx context.Context, s *store.Store, thread 
 			}
 			device = updated
 		}
-		messages, err := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
+		messages, noKey := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
 			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
 		})
-		if err != nil {
-			return fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, err)
-		}
 		stored := 0
 		if err := s.InTx(ctx, func(s *store.Store) error {
 			n, err := storeArchivePage(ctx, s, thread, messages)
@@ -575,6 +587,9 @@ func (c *Client) syncEncryptedPages(ctx context.Context, s *store.Store, thread 
 			return err
 		}
 		debugHistoryPage("newest", thread, timestamp, rangeResp, len(messages), stored)
+		if noKey != nil { // what did open is kept; the page is not whole, and is asked for again next time
+			return fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, noKey)
+		}
 		if rangeResp.Range == nil || rangeResp.Range.HasMoreBefore == nil || !*rangeResp.Range.HasMoreBefore {
 			return nil
 		}
