@@ -25,6 +25,7 @@ var (
 	pGetWindowRect        = user32.NewProc("GetWindowRect")
 	pSetCapture           = user32.NewProc("SetCapture")
 	pReleaseCapture       = user32.NewProc("ReleaseCapture")
+	pGetCapture           = user32.NewProc("GetCapture")
 	pSystemParametersInfo = user32.NewProc("SystemParametersInfoW")
 	pGdipFillEllipseA     = pGdipFillEllipseI
 )
@@ -366,6 +367,11 @@ func headsSync(announce bool) {
 	var bump []int64
 	dragging := false
 	for _, h := range heads {
+		if h.down { // pressed only as long as the mouse is really its own
+			if owner, _, _ := pGetCapture.Call(); owner != h.hwnd {
+				headLetGo(h)
+			}
+		}
 		dragging = dragging || h.down
 	}
 	want := map[int64]bool{}
@@ -397,7 +403,7 @@ func headsSync(announce bool) {
 		if hidden != h.hidden {
 			h.hidden, h.key = hidden, 0
 			if hidden {
-				h.down, h.dragging = false, false // Windows takes the mouse away from it, in here
+				headLetGo(h) // Windows takes the mouse away from it, in here
 				pShowWindow.Call(h.hwnd, swHide)
 			}
 		}
@@ -447,7 +453,7 @@ func headsSync(announce bool) {
 	for id, h := range heads {
 		if !want[id] {
 			hidePeek(h)
-			h.down, h.dragging = false, false
+			headLetGo(h)
 			pDestroyWindow.Call(h.hwnd)
 			delete(headByWnd, h.hwnd)
 			delete(heads, id)
@@ -477,7 +483,7 @@ func headsRedraw() {
 func headsClose() {
 	for id, h := range heads {
 		hidePeek(h)
-		h.down, h.dragging = false, false
+		headLetGo(h)
 		pDestroyWindow.Call(h.hwnd)
 		delete(headByWnd, h.hwnd)
 		delete(heads, id)
@@ -697,6 +703,16 @@ func openHead(h *head) {
 		return
 	}
 	selectThread(t, true)
+}
+
+// headLetGo only forgets that the head is held, and what it was held over.
+func headLetGo(h *head) {
+	if h.dragging {
+		for _, o := range heads {
+			o.target = false
+		}
+	}
+	h.down, h.dragging = false, false
 }
 
 // headPressLost ends a press that was never let go over the head: another window took the
