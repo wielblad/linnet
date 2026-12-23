@@ -19,6 +19,57 @@ func ApplyTable(ctx context.Context, s *store.Store, tbl *table.LSTable) error {
 	})
 }
 
+// applyLiveTable applies a table that arrived over the open connection. Messenger sends the
+// row of a conversation when the program connects, not with every message, so the messages
+// themselves have to move their conversation forward: its time decides whether it is unread.
+func applyLiveTable(ctx context.Context, s *store.Store, tbl *table.LSTable, self int64) error {
+	if s == nil || tbl == nil {
+		return nil
+	}
+	return s.InTx(ctx, func(s *store.Store) error {
+		if err := applyTable(ctx, s, tbl); err != nil {
+			return err
+		}
+		// Each conversation once, however many of its messages came: a page may hold many.
+		own := map[int64]int64{} // by conversation, the time of the newest message of this account
+		note := func(threadKey, sender, timestampMS int64) {
+			if self == 0 || sender != self {
+				timestampMS = 0
+			}
+			own[threadKey] = max(own[threadKey], timestampMS)
+		}
+		upsert, insert := tbl.WrapMessages()
+		for _, um := range upsert {
+			insert = append(insert, um.Messages...)
+		}
+		for _, msg := range insert {
+			if msg != nil && msg.LSInsertMessage != nil && msg.MessageId != "" {
+				note(msg.ThreadKey, msg.SenderId, msg.TimestampMs)
+			}
+		}
+		for _, msg := range tbl.LSDeleteThenInsertMessage {
+			if msg != nil && msg.MessageId != "" {
+				note(msg.ThreadKey, msg.SenderId, msg.TimestampMs)
+			}
+		}
+		for threadKey, ownMS := range own {
+			key, err := resolveThreadKey(ctx, s, threadKey)
+			if err != nil {
+				return err
+			}
+			if err := s.TouchThread(ctx, key); err != nil {
+				return err
+			}
+			// Written by this account, here or on another device: nothing up to it is news.
+			// (Without such a message the time is 0, which SetLastRead leaves alone.)
+			if err := s.SetLastRead(ctx, key, time.UnixMilli(ownMS)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func applyTable(ctx context.Context, s *store.Store, tbl *table.LSTable) error {
 	if err := applyContacts(ctx, s, tbl); err != nil {
 		return err

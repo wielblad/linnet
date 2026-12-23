@@ -57,6 +57,7 @@ type backend struct {
 	selfOverride   int64
 	noRead         bool // never tell Messenger that something was read (for checks)
 	refreshPending atomic.Bool
+	refusedRead    sync.Map    // by conversation, the time of its newest message when marking it read was refused
 	mediaRetry     atomic.Bool // pictures that failed may be tried again (the connection came back)
 	here           atomic.Bool // something of the program is on the screen: encrypted chats are told
 	armed          atomic.Bool
@@ -419,6 +420,10 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		if b.armed.Load() {
 			b.setStatus("Połączono")
 		}
+		if evt.Type == "reconnected" { // what was read while the connection was down is told now
+			b.mediaRetry.Store(true)
+			b.requestRefresh()
+		}
 	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {
@@ -441,11 +446,7 @@ func (b *backend) openThread(thread store.Thread, markRead bool) {
 			log.Warn().Err(err).Msg("sync thread history")
 		}
 		if markRead && !b.noRead {
-			if fresh, err := b.db.GetThread(b.ctx, thread.ID); err == nil {
-				if err := client.MarkRead(b.ctx, b.db, fresh); err != nil {
-					log.Warn().Err(err).Msg("mark read")
-				}
-			}
+			b.markRead(client, thread.ID)
 		}
 		b.requestRefresh()
 	}()

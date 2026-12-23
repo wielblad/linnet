@@ -369,7 +369,9 @@ func panesRefresh() {
 			mv.thread = t
 			loadView(false)
 		}()
-		if fg == p.hwnd && !p.min && t.Unread() {
+		// Once for each new message: when Messenger refuses, every refresh would ask again.
+		if stamp := t.UpdatedAt.UnixMilli(); fg == p.hwnd && !p.min && t.Unread() && lastMarked[t.ID] != stamp {
+			lastMarked[t.ID] = stamp
 			be.openThread(t, true)
 		}
 	}

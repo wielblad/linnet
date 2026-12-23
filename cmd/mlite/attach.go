@@ -127,7 +127,8 @@ func (b *backend) sendFile(thread store.Thread, path string) bool {
 				}
 			}
 			_ = b.db.UpsertMessage(b.ctx, sent)
-			_ = b.db.SetLastRead(b.ctx, thread.ID, at)
+			_ = b.db.SetLastRead(b.ctx, thread.ID, at) // first, so that it is never taken for unread
+			_ = b.db.TouchThread(b.ctx, thread.ID)
 		}
 		return nil
 	})

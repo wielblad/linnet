@@ -427,7 +427,7 @@ func (c *Client) onEvent(ctx context.Context, evt any) {
 	}
 	switch e := evt.(type) {
 	case *table.LSTable:
-		c.handler(ctx, Event{Type: "table", Table: e})
+		c.handler(ctx, Event{Type: "table", Table: e, self: c.AccountID()})
 	case *messagix.ConnectedEvent:
 		c.handler(ctx, Event{Type: "connected"})
 	case *messagix.ReconnectedEvent:
