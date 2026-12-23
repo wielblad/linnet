@@ -258,7 +258,7 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 	before, _ := s.OldestMessage(ctx, thread.ID)
 	more, err := c.olderEncryptedPages(ctx, s, thread)
 	after, _ := s.OldestMessage(ctx, thread.ID)
-	c.older.leave(thread.ID, time.Now(), err != nil, more && before.ID == after.ID)
+	c.older.leave(thread.ID, time.Now(), err != nil || more && before.ID == after.ID)
 	return more, err
 }
 
@@ -437,6 +437,9 @@ func olderVerdict(more bool, next, asked int64, moved bool) (verdict bool, curso
 	return true, next, true
 }
 
+// errHistoryKey says that some messages were left out for want of their key; the rest is stored.
+var errHistoryKey = errors.New("messages without their key")
+
 // decryptPage opens the messages of a page. One that cannot be opened used to stop the whole
 // page, and with it everything older in the conversation: a broken one is left out. Where a
 // key is missing the message may open later, so the first such error is returned as well,
@@ -468,8 +471,15 @@ func decryptPage(page *securehistory.MessageRange, open func(*securehistory.Mess
 // library names them only in words.
 func keyMissing(err error) bool {
 	text := strings.ToLower(err.Error())
-	return strings.HasPrefix(text, "missing") && !strings.Contains(text, "supplemental") &&
-		(strings.HasSuffix(text, "key") || strings.Contains(text, "epoch"))
+	for _, known := range []string{
+		"missing messenger archive message epoch", "missing messenger archive echo epoch",
+		"missing or mismatched messenger minos message key", "missing minos recipient epoch",
+	} {
+		if strings.HasSuffix(text, known) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) fetchOlderSocket(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
@@ -534,7 +544,9 @@ func (c *Client) SyncAllEncryptedHistory(ctx context.Context, s *store.Store) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := c.syncEncryptedThread(ctx, s, thread); err != nil {
+		if err := c.syncEncryptedThread(ctx, s, thread); errors.Is(err, errHistoryKey) {
+			log.Warn().Err(err).Msg("sync encrypted history")
+		} else if err != nil {
 			return err
 		}
 		select {
@@ -594,6 +606,7 @@ func (c *Client) syncEncryptedPages(ctx context.Context, s *store.Store, thread 
 	threadID := strconv.FormatInt(thread.ID, 10)
 	timestamp := time.Now().Add(time.Minute).UnixMilli()
 	isGroup := table.ThreadType(thread.ThreadType) == table.ENCRYPTED_OVER_WA_GROUP
+	var unopened error
 	for page := 0; page < maxPages; page++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -624,19 +637,19 @@ func (c *Client) syncEncryptedPages(ctx context.Context, s *store.Store, thread 
 			return err
 		}
 		debugHistoryPage("newest", thread, timestamp, rangeResp, len(messages), stored)
-		if noKey != nil { // what did open is kept; the page is not whole, and is asked for again next time
-			return fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, noKey)
+		if noKey != nil { // what did open is kept, and the pages before this one are fetched all the same
+			unopened = fmt.Errorf("decrypt encrypted history %d: %w: %w", thread.ID, errHistoryKey, noKey)
 		}
 		if rangeResp.Range == nil || rangeResp.Range.HasMoreBefore == nil || !*rangeResp.Range.HasMoreBefore {
-			return nil
+			return unopened
 		}
 		next := rangeResp.Range.Before
 		if next >= timestamp {
-			return nil
+			return unopened
 		}
 		timestamp = next
 	}
-	return nil
+	return unopened
 }
 
 func (c *Client) syncSocketThread(ctx context.Context, s *store.Store, thread store.Thread) error {

@@ -12,21 +12,21 @@ import (
 const (
 	olderPageDelay = time.Second // between two pages, of whichever conversation
 	olderHourMax   = 100         // pages in an hour, all conversations together
-	olderRestEmpty = 20 * time.Second
 )
 
-// olderRestFailed is how long a conversation is left alone after its first failure in a row,
-// the second, and so on.
-var olderRestFailed = []time.Duration{20 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+// olderRests is how long a conversation is left alone after the first asking in a row that
+// failed or brought nothing to show, the second, and so on. The top of a conversation that is
+// on the screen asks by itself, so without this pages of nothing would follow without end.
+var olderRests = []time.Duration{20 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 // errOlderRest says that nothing was asked: it is too soon.
 var errOlderRest = errors.New("older encrypted messages: resting before the next question")
 
 type olderPace struct {
-	mu     sync.Mutex
-	pages  []time.Time // of the last hour
-	failed map[int64]int
-	until  map[int64]time.Time
+	mu    sync.Mutex
+	pages []time.Time   // of the last hour
+	vain  map[int64]int // askings in a row that brought nothing
+	until map[int64]time.Time
 }
 
 // enter reports whether the conversation may be asked about now.
@@ -55,22 +55,18 @@ func (p *olderPace) page(now time.Time) (time.Duration, bool) {
 	return at.Sub(now), true
 }
 
-// leave notes how the asking ended: failed, with nothing to show, or with messages.
-func (p *olderPace) leave(id int64, now time.Time, failed, empty bool) {
+// leave notes how the asking ended: with messages, or in vain.
+func (p *olderPace) leave(id int64, now time.Time, vain bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.until == nil {
-		p.until, p.failed = map[int64]time.Time{}, map[int64]int{}
+		p.until, p.vain = map[int64]time.Time{}, map[int64]int{}
 	}
-	switch {
-	case failed:
-		n := min(p.failed[id], len(olderRestFailed)-1)
-		p.failed[id]++
-		p.until[id] = now.Add(olderRestFailed[n])
-	case empty:
-		p.until[id] = now.Add(olderRestEmpty)
-	default:
-		delete(p.failed, id)
+	if !vain {
+		delete(p.vain, id)
 		delete(p.until, id)
+		return
 	}
+	p.until[id] = now.Add(olderRests[min(p.vain[id], len(olderRests)-1)])
+	p.vain[id]++
 }
