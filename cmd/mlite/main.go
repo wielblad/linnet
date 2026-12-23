@@ -702,6 +702,7 @@ func layout() {
 	}
 	compH := fieldH + dp(20)
 	lay.bar = rect{}
+	composePrune()
 	if compose.mode != cmNone && hasSel {
 		barH := sp(36)
 		if composeHasTiles() { // a picture waiting to be sent shows itself
@@ -1970,6 +1971,9 @@ func doSend() {
 		if !be.sendFiles(t, compose.files...) {
 			return
 		}
+		// On their way: whatever becomes of the words, the next Enter must not send them again.
+		compose.mode, compose.files = cmNone, nil
+		hostLayout()
 		if text != "" && !be.send(t, text, store.Message{}) {
 			return
 		}

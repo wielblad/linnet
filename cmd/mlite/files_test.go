@@ -51,6 +51,7 @@ func TestPickedFiles(t *testing.T) {
 		"\x00\x00":                              nil,
 		"C:\\zdjęcia\\a.png\x00\x00":            {`C:\zdjęcia\a.png`},
 		"C:\\zdjęcia\x00a.png\x00ż.jpg\x00\x00": {`C:\zdjęcia\a.png`, `C:\zdjęcia\ż.jpg`},
+		"C:\\a\x00b.png\x00D:\\c.png\x00\x00":   {`C:\a\b.png`, `D:\c.png`},
 		"C:\\\x00a.png\x00b.png\x00\x00":        {`C:\a.png`, `C:\b.png`},
 	} {
 		if got := pickedFiles(utf16.Encode([]rune(answer))); !slices.Equal(got, want) {

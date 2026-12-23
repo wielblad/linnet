@@ -26,9 +26,10 @@ const (
 )
 
 var (
-	comdlg32          = syscall.NewLazyDLL("comdlg32.dll")
-	pGetOpenFileNameW = comdlg32.NewProc("GetOpenFileNameW")
-	hAttach           uintptr
+	comdlg32              = syscall.NewLazyDLL("comdlg32.dll")
+	pGetOpenFileNameW     = comdlg32.NewProc("GetOpenFileNameW")
+	pCommDlgExtendedError = comdlg32.NewProc("CommDlgExtendedError")
+	hAttach               uintptr
 )
 
 type openFileName struct {
@@ -69,6 +70,9 @@ func pickFile() {
 		title: u16("Wybierz pliki do wysłania"), flags: 0x00000200 | 0x00080000 | 0x00001000 | 0x00000800 | 0x00000008}
 	ofn.structSize = uint32(unsafe.Sizeof(ofn))
 	if r, _, _ := pGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn))); r == 0 {
+		if why, _, _ := pCommDlgExtendedError.Call(); why == 0x3003 { // FNERR_BUFFERTOOSMALL
+			be.notice(fmt.Sprintf("Zaznaczono za dużo plików. Naraz można wysłać %d.", maxFiles))
+		}
 		return
 	}
 	attachFiles(pickedFiles(buf)...)

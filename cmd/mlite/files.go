@@ -124,7 +124,10 @@ func pickedFiles(buf []uint16) []string {
 	}
 	files := make([]string, 0, len(parts)-1)
 	for _, name := range parts[1:] {
-		files = append(files, filepath.Join(parts[0], name))
+		if !filepath.IsAbs(name) { // a shortcut may lead out of the folder
+			name = filepath.Join(parts[0], name)
+		}
+		files = append(files, name)
 	}
 	return files
 }
@@ -214,14 +217,20 @@ func (s *composeState) dropPic(path string) {
 	delete(s.pics, path)
 }
 
-// composeHasTiles reports whether the files are shown as tiles: always when there are
-// several, and one alone when it is a picture. It also lets go of pictures no longer needed.
-func composeHasTiles() bool {
+// composePrune lets go of the pictures of files that no longer wait. It runs with every
+// layout: a file sent and changed since must not show its old picture when added again.
+func composePrune() {
 	for path := range compose.pics {
 		if compose.mode != cmFile || !slices.Contains(compose.files, path) {
 			compose.dropPic(path)
 		}
 	}
+}
+
+// composeHasTiles reports whether the files are shown as tiles: always when there are
+// several, and one alone when it is a picture.
+func composeHasTiles() bool {
+	composePrune()
 	if compose.mode != cmFile || len(compose.files) == 0 {
 		compose.tileHits = nil
 		return false
@@ -297,6 +306,12 @@ func composeTilesText(c canvas, bar rect) int32 {
 // composeTileClick takes away the file whose cross is at the point.
 func composeTileClick(x, y int32) bool {
 	if compose.mode != cmFile || len(compose.files) < 2 {
+		return false
+	}
+	if p := curBank.pane; p != nil && !paneOpenBody(p) {
+		return false // the bar is not on the screen, only its last places are remembered
+	}
+	if shown, _, _ := pIsWindowVisible.Call(hostInput()); shown == 0 {
 		return false
 	}
 	for i, r := range compose.tileHits {

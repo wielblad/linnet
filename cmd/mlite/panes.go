@@ -588,6 +588,7 @@ func paneLayout(p *pane) {
 	}
 	p.compH = fieldH + dp(20)
 	p.barR = rect{}
+	composePrune()
 	if compose.mode != cmNone { // what the field is for, above it
 		barH := sp(36)
 		if composeHasTiles() {
