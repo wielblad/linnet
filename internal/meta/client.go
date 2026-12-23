@@ -42,8 +42,9 @@ type Client struct {
 	historyMu     sync.Mutex
 	historyDevice *securehistory.Device
 	historyCursor map[int64]int64 // per chat: where the server said the next older page starts
-	olderNoKey    map[int64]int   // per chat: how many times older messages came without their key
-	olderStalled  map[int64]int   // per chat: how many times the server had more but would not give it
+	older         olderPace
+	olderNoKey    map[int64][2]int64 // per chat: the page that came without its key, and how many times
+	olderStalled  map[int64]int      // per chat: how many times the server had more but would not give it
 	mediaMu       sync.Mutex
 	tempMedia     []string
 	cookieUserID  int64

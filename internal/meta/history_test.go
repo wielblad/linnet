@@ -66,6 +66,12 @@ func TestDecryptPage(t *testing.T) {
 	check("one broken, one without its key", 1, true)
 	bad[page.Messages[1]], bad[page.Messages[2]] = bad[page.Messages[0]], bad[page.Messages[0]]
 	check("all broken", 0, false)
+	bad[page.Messages[1]] = errors.New("invalid Minos signing key or signature")
+	check("broken, though it speaks of a key", 0, false)
+	var c Client
+	if c.olderKeyTry(1, 500) != 1 || c.olderKeyTry(1, 500) != 2 || c.olderKeyTry(1, 400) != 1 {
+		t.Error("another page does not get attempts of its own")
+	}
 	if len(page.Messages) != 3 {
 		t.Error("the page itself was changed")
 	}

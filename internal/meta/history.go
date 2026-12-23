@@ -34,7 +34,7 @@ const (
 	// olderEmptyPages is how many pages in a row may bring nothing to show before the reader
 	// is handed back the wheel: records the program does not show still fill a page.
 	olderEmptyPages = 5
-	olderKeyTries   = 2 // attempts, in one run of the program, to get a key that is missing before going on without it
+	olderKeyTries   = 2 // attempts at one page whose key is missing before going on without it
 	olderStalledMax = 3 // attempts, in one run of the program, at a place the server does not move back from
 )
 
@@ -247,7 +247,22 @@ func (c *Client) FetchOlder(ctx context.Context, s *store.Store, thread store.Th
 	return c.fetchOlderSocket(ctx, s, thread)
 }
 
+// fetchOlderEncrypted asks for older messages no more often than olderPace lets it.
 func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
+	if device := c.HistoryDevice(); device == nil || device.ID == "" {
+		return false, ErrHistoryLocked
+	}
+	if !c.older.enter(thread.ID, time.Now()) {
+		return false, errOlderRest
+	}
+	before, _ := s.OldestMessage(ctx, thread.ID)
+	more, err := c.olderEncryptedPages(ctx, s, thread)
+	after, _ := s.OldestMessage(ctx, thread.ID)
+	c.older.leave(thread.ID, time.Now(), err != nil, more && before.ID == after.ID)
+	return more, err
+}
+
+func (c *Client) olderEncryptedPages(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
 	device := c.HistoryDevice()
 	if device == nil || device.ID == "" {
 		return false, ErrHistoryLocked
@@ -291,12 +306,14 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 	isGroup := table.ThreadType(thread.ThreadType) == table.ENCRYPTED_OVER_WA_GROUP
 	nudged := false
 	for page := 0; page < olderEmptyPages; page++ {
-		if page > 0 {
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-time.After(300 * time.Millisecond):
-			}
+		wait, ok := c.older.page(time.Now())
+		if !ok {
+			return false, errOlderRest
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(wait):
 		}
 		rangeResp, err := c.mx.GetSecureHistoryClient().FetchMessages(ctx, device, threadID, true, timestamp, historyPageSize)
 		if err != nil {
@@ -316,7 +333,10 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		messages, noKey := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
 			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
 		})
-		if noKey != nil && len(device.Epochs) == epochs && c.olderCount(&c.olderNoKey, thread.ID) <= olderKeyTries {
+		if noKey != nil && len(device.Epochs) > epochs {
+			continue // a new key came with the page: the same page once more, before any of it is kept
+		}
+		if noKey != nil && c.olderKeyTry(thread.ID, timestamp) <= olderKeyTries {
 			// Nothing is kept: the next attempt starts from the same place.
 			return false, fmt.Errorf("decrypt encrypted history %d: %w", thread.ID, noKey)
 		}
@@ -370,6 +390,22 @@ func (c *Client) fetchOlderEncrypted(ctx context.Context, s *store.Store, thread
 		timestamp = cursor
 	}
 	return true, nil // pages of nothing to show, and more behind them: the reader may go on
+}
+
+// olderKeyTry counts the attempts at one page of a conversation; another page starts anew.
+func (c *Client) olderKeyTry(id, at int64) int {
+	c.historyMu.Lock()
+	defer c.historyMu.Unlock()
+	if c.olderNoKey == nil {
+		c.olderNoKey = map[int64][2]int64{}
+	}
+	try := c.olderNoKey[id]
+	if try[0] != at {
+		try = [2]int64{at, 0}
+	}
+	try[1]++
+	c.olderNoKey[id] = try
+	return int(try[1])
 }
 
 // olderCount adds one to what is counted for a conversation.
@@ -432,7 +468,8 @@ func decryptPage(page *securehistory.MessageRange, open func(*securehistory.Mess
 // library names them only in words.
 func keyMissing(err error) bool {
 	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "key") || strings.Contains(text, "epoch")
+	return strings.HasPrefix(text, "missing") && !strings.Contains(text, "supplemental") &&
+		(strings.HasSuffix(text, "key") || strings.Contains(text, "epoch"))
 }
 
 func (c *Client) fetchOlderSocket(ctx context.Context, s *store.Store, thread store.Thread) (bool, error) {
