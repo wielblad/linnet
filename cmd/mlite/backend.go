@@ -433,13 +433,16 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		}
 	}
 	if evt.Type == "reconnected" {
-		b.noteGaps(true)
+		// This comes for the first connection too, before the start has brought the last
+		// messages: what was known has to be kept until then.
+		b.noteGaps(b.armed.Load())
 	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {
 		log.Error().Err(err).Str("event", evt.Type).Msg("apply event")
 		return
 	}
+	meta.Stored(ctx)
 	if changed {
 		b.requestRefresh()
 	}

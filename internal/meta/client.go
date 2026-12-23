@@ -430,7 +430,7 @@ func (c *Client) onEvent(ctx context.Context, evt any) {
 		return
 	}
 	if tbl, ok := evt.(*table.LSTable); ok {
-		defer c.tellPages(tbl) // once the handler has stored it
+		ctx = whenStored(ctx, func() { c.tellPages(tbl) })
 	}
 	switch e := evt.(type) {
 	case *table.LSTable:

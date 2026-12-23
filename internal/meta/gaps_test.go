@@ -149,7 +149,7 @@ func TestGapSurvivesFailure(t *testing.T) {
 // way as the one asked for.
 func TestOnlyTheRightPageAnswers(t *testing.T) {
 	t.Parallel()
-	gap := store.Gap{AfterMS: 100, BeforeMS: 500}
+	const oldest = 100 // the gap may begin above it, at 200
 	for _, tt := range []struct {
 		name string
 		page historyPage
@@ -157,15 +157,38 @@ func TestOnlyTheRightPageAnswers(t *testing.T) {
 	}{
 		{"asked for", historyPage{minMS: 300, maxMS: 490, more: true}, true},
 		{"reaches past the gap", historyPage{minMS: 50, maxMS: 490, more: true}, true},
+		{"below the gap, which was empty", historyPage{minMS: 50, maxMS: 150, more: true}, true},
 		{"before the oldest stored", historyPage{minMS: 20, maxMS: 90, more: true}, false},
 		{"before the oldest stored, the first of all", historyPage{minMS: 20, maxMS: 90}, false},
 		{"the page before, again", historyPage{minMS: 500, maxMS: 700, more: true}, false},
 		{"nothing older", historyPage{at: 500}, true},
 		{"nothing older than another message", historyPage{at: 90}, false},
 	} {
-		if got := tt.page.answers(gap, 500); got != tt.want {
+		if got := tt.page.answers(oldest, 500); got != tt.want {
 			t.Errorf("%s: %v", tt.name, got)
 		}
+	}
+}
+
+// A page that came by itself counts only after the handler says that it was stored.
+func TestPageIsToldOnceStored(t *testing.T) {
+	t.Parallel()
+	fails := true
+	c := &Client{handler: func(ctx context.Context, _ Event) {
+		if !fails {
+			Stored(ctx)
+		}
+	}}
+	pages, _ := c.watchPages(42)
+	tbl := &table.LSTable{LSInsertNewMessageRange: []*table.LSInsertNewMessageRange{{ThreadKey: 42, MinTimestampMs: 5, MinMessageId: "m"}}}
+	c.onEvent(context.Background(), tbl)
+	if len(pages) != 0 {
+		t.Error("told of a page that was not stored")
+	}
+	fails = false
+	c.onEvent(context.Background(), tbl)
+	if len(pages) != 1 {
+		t.Error("not told of a stored page")
 	}
 }
 
@@ -188,7 +211,7 @@ func TestPagesAreToldToTheOneWaiting(t *testing.T) {
 		t.Errorf("page %+v", p)
 	}
 	c.tellPages(&table.LSTable{LSUpdateExistingMessageRange: []*table.LSUpdateExistingMessageRange{{ThreadKey: 42, TimestampMS: 5}}})
-	if p := <-pages; p.more || !p.answers(store.Gap{}, 5) || p.answers(store.Gap{}, 9) {
+	if p := <-pages; p.more || !p.answers(0, 5) || p.answers(0, 9) {
 		t.Errorf("end of the conversation, asked before 5: %+v", p)
 	}
 	c.unwatchPages(42)

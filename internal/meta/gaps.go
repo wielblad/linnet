@@ -102,8 +102,13 @@ func (c *Client) FillGap(ctx context.Context, s *store.Store, thread store.Threa
 		return false, nil
 	}
 	defer c.unwatchPages(thread.ID)
+	oldest, err := s.OldestMessage(ctx, thread.ID)
+	if err != nil {
+		return false, err
+	}
+	floor := min(gap.AfterMS, oldest.Timestamp.UnixMilli())
 	return true, fillGap(ctx, s, gap, gapPageDelay, func(beforeMS int64, beforeID string) (historyPage, error) {
-		return c.fetchPage(ctx, s, gap, beforeMS, beforeID, pages)
+		return c.fetchPage(ctx, s, gap.ThreadID, floor, beforeMS, beforeID, pages)
 	})
 }
 
@@ -144,8 +149,7 @@ func fillGap(ctx context.Context, s *store.Store, gap store.Gap, delay time.Dura
 
 // fetchPage asks for one page of messages older than the given one and stores it. The page
 // comes in the answer, or by itself over the connection a moment later.
-func (c *Client) fetchPage(ctx context.Context, s *store.Store, gap store.Gap, beforeMS int64, beforeID string, pages <-chan historyPage) (historyPage, error) {
-	threadID := gap.ThreadID
+func (c *Client) fetchPage(ctx context.Context, s *store.Store, threadID, floor, beforeMS int64, beforeID string, pages <-chan historyPage) (historyPage, error) {
 	for len(pages) > 0 { // left from the page before
 		<-pages
 	}
@@ -170,7 +174,7 @@ func (c *Client) fetchPage(ctx context.Context, s *store.Store, gap store.Gap, b
 	if err := ApplyTable(ctx, s, resp); err != nil {
 		return historyPage{}, err
 	}
-	if page, ok := pageOf(resp, threadID); ok && page.answers(gap, beforeMS) {
+	if page, ok := pageOf(resp, threadID); ok && page.answers(floor, beforeMS) {
 		return page, nil
 	}
 	timeout := time.NewTimer(gapPageWait)
@@ -182,7 +186,7 @@ func (c *Client) fetchPage(ctx context.Context, s *store.Store, gap store.Gap, b
 		case <-timeout.C:
 			return historyPage{}, fmt.Errorf("fetch missing messages %d: no page came", threadID)
 		case page := <-pages:
-			if page.answers(gap, beforeMS) {
+			if page.answers(floor, beforeMS) {
 				return page, nil
 			}
 		}
@@ -190,13 +194,14 @@ func (c *Client) fetchPage(ctx context.Context, s *store.Store, gap store.Gap, b
 }
 
 // answers reports whether a page is the one asked for: it ends where the question began, and
-// not below the gap. The reader scrolling back at the same time brings pages from before the
-// oldest stored message, and one of those must not pass for the end of the gap.
-func (p historyPage) answers(gap store.Gap, beforeMS int64) bool {
+// not below floor, the oldest message stored when the filling began. The reader scrolling
+// back at the same time brings pages from before that one, and none of those must pass for
+// the end of the gap. A page may well lie below the gap: then the gap was empty.
+func (p historyPage) answers(floor, beforeMS int64) bool {
 	if p.at != 0 {
 		return p.at == beforeMS
 	}
-	return p.maxMS <= beforeMS && p.maxMS >= gap.AfterMS && (p.minMS < beforeMS || !p.more)
+	return p.maxMS <= beforeMS && p.maxMS >= floor && (p.minMS < beforeMS || !p.more)
 }
 
 // pageOf finds what a table says about a page of one conversation.
@@ -235,6 +240,20 @@ func (c *Client) unwatchPages(threadID int64) {
 	c.pagesMu.Lock()
 	defer c.pagesMu.Unlock()
 	delete(c.pages, threadID)
+}
+
+type storedKey struct{}
+
+func whenStored(ctx context.Context, then func()) context.Context {
+	return context.WithValue(ctx, storedKey{}, then)
+}
+
+// Stored is called by the event handler, with the context it was given, once what the event
+// brought is kept. A page that failed to be stored must not count as fetched.
+func Stored(ctx context.Context) {
+	if then, ok := ctx.Value(storedKey{}).(func()); ok {
+		then()
+	}
 }
 
 // tellPages passes on the pages of a table that came by itself, once it has been stored.
