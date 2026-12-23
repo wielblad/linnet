@@ -12,9 +12,21 @@ type Person struct {
 	Nickname string // as in this conversation, if they have one there
 }
 
+// AddParticipant keeps that someone takes part in a conversation, though they have not read
+// or received anything in it yet.
+func (s *Store) AddParticipant(ctx context.Context, threadID, contactID int64) error {
+	if threadID == 0 || contactID == 0 {
+		return nil
+	}
+	if _, err := s.q.ExecContext(ctx, `INSERT OR IGNORE INTO participant_reads (thread_id, contact_id) VALUES (?, ?)`, threadID, contactID); err != nil {
+		return fmt.Errorf("add participant: %w", err)
+	}
+	return nil
+}
+
 // Participants returns the people of a conversation whose names are known, without the
-// account itself, those who read it last first. Someone who has read nothing yet has no
-// mark, but may have written.
+// account itself, those who read it last first. Whoever has written
+// counts too: earlier versions did not keep people without a mark.
 func (s *Store) Participants(ctx context.Context, threadID, selfID int64) ([]Person, error) {
 	rows, err := s.q.QueryContext(ctx, `
 SELECT p.id, COALESCE(c.name, ''), COALESCE(n.nickname, '')

@@ -57,7 +57,7 @@ func mentionQuery(text []uint16, caret int, chosen []meta.Mention) (at int, quer
 			}
 			query = string(utf16.Decode(text[at+1 : caret]))
 			for _, m := range chosen {
-				if rest, is := strings.CutPrefix(query, m.Name); is && strings.HasPrefix(rest, " ") { // written out already
+				if rest, is := strings.CutPrefix(query, m.Name); is && rest == " " { // written out already
 					return 0, "", false
 				}
 			}
@@ -123,7 +123,9 @@ func mentionUpdate() {
 		}
 		ment.all, ment.allFor, ment.allAt = all, t.ID, time.Now()
 	}
-	people := mentionMatches(ment.all, query)
+	people := slices.DeleteFunc(mentionMatches(ment.all, query), func(p store.Person) bool {
+		return strings.HasPrefix(query, p.Name+" ") // written out, and the sentence goes on
+	})
 	if len(people) == 0 {
 		mentionClose()
 		return
