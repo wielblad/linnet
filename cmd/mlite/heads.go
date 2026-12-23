@@ -286,8 +286,8 @@ func typingArrived(id, who int64, active bool) {
 	} else {
 		delete(typingUntil[id], who)
 	}
-	if !before && typingNow(id) {
-		typingHeard(id)
+	if active {
+		typingHeard(id, !before && typingNow(id))
 	}
 }
 

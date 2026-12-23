@@ -65,10 +65,12 @@ func typingTake() {
 	list := typingNews.list
 	typingNews.list = nil
 	typingNews.Unlock()
+	show := false
 	for _, t := range list {
 		typingArrived(t.ThreadID, t.SenderID, t.Active)
+		show = show || !t.Ended // the message itself is about to be shown, and the dots go with it
 	}
-	if len(list) > 0 {
+	if show {
 		typingSync()
 	}
 }
@@ -79,14 +81,14 @@ const typingQuiet = 15 * time.Second
 var typingHeardAt = map[int64]time.Time{}
 
 // typingHeard makes the quiet sound of someone starting to write, when it is wanted, in the
-// conversation being looked at.
-func typingHeard(id int64) {
+// conversation being looked at. It is told of every piece of news, not only of the first.
+func typingHeard(id int64, began bool) {
 	last := typingHeardAt[id]
 	typingHeardAt[id] = time.Now()
-	if time.Since(last) < typingQuiet { // the dots only went out for a moment
+	if !began || time.Since(last) < typingQuiet { // the dots only went out for a moment
 		return
 	}
-	if cfg.TypingSound && !cfg.DND && (paneShown(id) || (isForeground() && conversationShown(id))) {
+	if !quietThread(id) && cfg.TypingSound && !cfg.DND && (paneShown(id) || (isForeground() && conversationShown(id))) {
 		playTyping()
 	}
 }
