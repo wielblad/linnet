@@ -93,6 +93,14 @@ func (s *sessions) handleEvent(lost chan struct{}) meta.EventHandler {
 		case evt.Type == "reconnected":
 			app.Toast("reconnected")
 		}
+		// Before the message is stored: only a new one ends the writing of its sender.
+		typing, err := meta.TypingFromEvent(ctx, s.db, evt)
+		if err != nil {
+			log.Error().Err(err).Str("event", evt.Type).Msg("read typing event")
+		}
+		for _, t := range typing {
+			app.Typing(t.ThreadID, t.SenderID, t.Active)
+		}
 		changed, err := meta.ApplyEvent(ctx, s.db, evt)
 		if err != nil {
 			log.Error().Err(err).Str("event", evt.Type).Msg("apply event")
@@ -100,13 +108,6 @@ func (s *sessions) handleEvent(lost chan struct{}) meta.EventHandler {
 		}
 		if changed {
 			app.Notify()
-		}
-		typing, err := meta.TypingFromEvent(ctx, s.db, evt)
-		if err != nil {
-			log.Error().Err(err).Str("event", evt.Type).Msg("read typing event")
-		}
-		for _, t := range typing {
-			app.Typing(t.ThreadID, t.SenderID, t.Active)
 		}
 	}
 }

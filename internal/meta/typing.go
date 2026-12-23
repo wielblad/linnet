@@ -98,9 +98,9 @@ func TypingFromEvent(ctx context.Context, s *store.Store, evt Event) ([]Typing, 
 		if err != nil {
 			return nil, err
 		}
-		// Called before the message is stored. One not newer than what is known of that
-		// person comes from history, and says nothing about this moment.
-		if newest, err := s.NewestFrom(ctx, key, msg.SenderId); err != nil {
+		// Called before the message is stored. One not newer than what is known of the
+		// conversation comes from history, and says nothing about this moment.
+		if newest, err := s.NewestAt(ctx, key); err != nil {
 			return nil, err
 		} else if msg.TimestampMs > newest {
 			out = append(out, Typing{ThreadID: key, SenderID: msg.SenderId, Ended: true})

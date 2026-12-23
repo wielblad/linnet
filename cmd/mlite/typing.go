@@ -88,6 +88,9 @@ func typingHeard(id int64, began bool) {
 	if !began || time.Since(last) < typingQuiet { // the dots only went out for a moment
 		return
 	}
+	if t, ok := threadByID(id); ok && t.Muted(time.Now()) {
+		return
+	}
 	if !quietThread(id) && cfg.TypingSound && !cfg.DND && (paneShown(id) || (isForeground() && conversationShown(id))) {
 		playTyping()
 	}
