@@ -1670,6 +1670,7 @@ func wndProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 	case wmAppTyping:
 		if lp != 0 { // named in the message itself: for looking at the dots only
 			typingArrived(int64(lp), 0, wp != 0)
+			typingSync()
 		}
 		typingTake()
 		return 0

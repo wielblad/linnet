@@ -39,6 +39,9 @@ func TestTypingNote(t *testing.T) {
 	if !typingNote(meta.Typing{ThreadID: 9, SenderID: 1, Active: true}) || !typingNote(meta.Typing{ThreadID: 9, SenderID: 1, Ended: true}) {
 		t.Error("news lost")
 	}
+	if len(typingNews.writing) != 0 || typingNote(meta.Typing{ThreadID: 9, SenderID: 1, Ended: true}) {
+		t.Error("the next message still wakes the window")
+	}
 	if len(typingNews.list) != 2 {
 		t.Errorf("%d pieces of news", len(typingNews.list))
 	}

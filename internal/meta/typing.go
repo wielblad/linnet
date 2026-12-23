@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -89,22 +90,23 @@ func TypingFromEvent(ctx context.Context, s *store.Store, evt Event) ([]Typing, 
 		return evt.typing, nil
 	}
 	out := make([]Typing, 0, len(evt.Table.LSUpdateTypingIndicator))
-	for _, indicator := range evt.Table.LSUpdateTypingIndicator {
-		key, err := resolveThreadKey(ctx, s, indicator.ThreadKey)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Typing{ThreadID: key, SenderID: indicator.SenderId, Active: indicator.IsTyping})
-	}
+	// The messages first: who is said to be writing in the same news has started again.
 	for _, msg := range evt.Table.LSInsertMessage {
-		if msg == nil {
-			continue
+		if msg == nil || time.Since(time.UnixMilli(msg.TimestampMs)) > time.Minute {
+			continue // an old message, fetched only now, says nothing about this moment
 		}
 		key, err := resolveThreadKey(ctx, s, msg.ThreadKey)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, Typing{ThreadID: key, SenderID: msg.SenderId, Ended: true})
+	}
+	for _, indicator := range evt.Table.LSUpdateTypingIndicator {
+		key, err := resolveThreadKey(ctx, s, indicator.ThreadKey)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Typing{ThreadID: key, SenderID: indicator.SenderId, Active: indicator.IsTyping})
 	}
 	return out, nil
 }

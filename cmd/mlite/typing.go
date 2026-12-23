@@ -36,7 +36,7 @@ var (
 var typingNews struct {
 	sync.Mutex
 	list    []meta.Typing
-	writing map[int64]bool // conversations where someone has been said to write
+	writing map[[2]int64]bool // conversation and person: who has been said to write, and not to stop
 }
 
 // typingNote keeps a piece of news for the window. It reports false for the end of writing
@@ -44,13 +44,16 @@ var typingNews struct {
 func typingNote(t meta.Typing) bool {
 	typingNews.Lock()
 	defer typingNews.Unlock()
+	who := [2]int64{t.ThreadID, t.SenderID}
 	if t.Active {
 		if typingNews.writing == nil {
-			typingNews.writing = map[int64]bool{}
+			typingNews.writing = map[[2]int64]bool{}
 		}
-		typingNews.writing[t.ThreadID] = true
-	} else if !typingNews.writing[t.ThreadID] {
+		typingNews.writing[who] = true
+	} else if !typingNews.writing[who] {
 		return false
+	} else {
+		delete(typingNews.writing, who)
 	}
 	typingNews.list = append(typingNews.list, t)
 	return true
@@ -65,11 +68,24 @@ func typingTake() {
 	for _, t := range list {
 		typingArrived(t.ThreadID, t.SenderID, t.Active)
 	}
+	if len(list) > 0 {
+		typingSync()
+	}
 }
+
+// typingQuiet is how long someone must not have been writing for the sound to come again.
+const typingQuiet = 15 * time.Second
+
+var typingHeardAt = map[int64]time.Time{}
 
 // typingHeard makes the quiet sound of someone starting to write, when it is wanted, in the
 // conversation being looked at.
 func typingHeard(id int64) {
+	last := typingHeardAt[id]
+	typingHeardAt[id] = time.Now()
+	if time.Since(last) < typingQuiet { // the dots only went out for a moment
+		return
+	}
 	if cfg.TypingSound && !cfg.DND && (paneShown(id) || (isForeground() && conversationShown(id))) {
 		playTyping()
 	}

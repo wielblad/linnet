@@ -289,7 +289,6 @@ func typingArrived(id, who int64, active bool) {
 	if !before && typingNow(id) {
 		typingHeard(id)
 	}
-	typingSync()
 }
 
 // headDotsTimer keeps the dots turning only while they are really shown somewhere: on a
