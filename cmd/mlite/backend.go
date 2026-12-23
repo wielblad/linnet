@@ -62,8 +62,10 @@ type backend struct {
 	here           atomic.Bool // something of the program is on the screen: encrypted chats are told
 	armed          atomic.Bool
 
-	gapMu sync.Mutex
-	known meta.Known // how far the conversations reached before the connection
+	noteMu sync.Mutex   // one look for gaps at a time
+	drops  atomic.Int32 // how many times the connection was lost
+	gapMu  sync.Mutex
+	known  meta.Known // how far the conversations reached before the connection
 
 	done chan struct{}
 }
@@ -361,10 +363,13 @@ func (b *backend) run() {
 	b.noteGaps(false)
 	b.requestRefresh()
 	b.setStatus("Połączono · synchronizacja rozmów…")
-	if err := client.SyncInboxThreads(b.ctx, b.db); err != nil {
+	drops := b.drops.Load()
+	err = client.SyncInboxThreads(b.ctx, b.db)
+	if err != nil {
 		log.Error().Err(err).Msg("sync inbox")
 	}
-	b.noteGaps(true)
+	// Not whole, or broken off meanwhile: what was known is kept for the next connection.
+	b.noteGaps(err == nil && drops == b.drops.Load())
 	_ = b.db.RepairThreadActivity(b.ctx)
 	b.armed.Store(true)
 	b.requestRefresh()
@@ -411,6 +416,7 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		b.setStatus("Błąd: " + evt.Err.Error())
 	case evt.Type == "transient_disconnect":
 		b.setStatus("Rozłączono, ponawiam…")
+		b.drops.Add(1)
 		b.rememberKnown()
 	case evt.Type == "e2ee_connected":
 		// Encrypted chats are back after a break: catch up on what arrived meanwhile and let
@@ -465,6 +471,8 @@ func (b *backend) rememberKnown() {
 // noteGaps notes the conversations that moved on while the program was not connected. With
 // done the connection is complete, and what was remembered before it is let go.
 func (b *backend) noteGaps(done bool) {
+	b.noteMu.Lock()
+	defer b.noteMu.Unlock()
 	b.gapMu.Lock()
 	known := maps.Clone(b.known)
 	b.gapMu.Unlock()

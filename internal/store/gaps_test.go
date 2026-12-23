@@ -58,3 +58,27 @@ func TestMigrateGaps(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestJoinedGapKeepsItsUpperEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	for _, g := range []Gap{{5, 100, 300, "c"}, {5, 50, 200, "b"}} {
+		if err := s.AddGap(ctx, g); err != nil {
+			t.Fatalf("AddGap: %v", err)
+		}
+	}
+	if g, _, err := s.ThreadGap(ctx, 5); err != nil || g != (Gap{5, 50, 300, "c"}) {
+		t.Fatalf("gap %+v err=%v", g, err)
+	}
+	if err := s.AddGap(ctx, Gap{5, 300, 400, "d"}); err != nil {
+		t.Fatalf("AddGap: %v", err)
+	}
+	if g, _, err := s.ThreadGap(ctx, 5); err != nil || g != (Gap{5, 50, 400, "d"}) {
+		t.Fatalf("gap %+v err=%v", g, err)
+	}
+}

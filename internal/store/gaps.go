@@ -101,8 +101,8 @@ func (s *Store) AddGap(ctx context.Context, g Gap) error {
 INSERT INTO history_gaps (thread_id, after_ms, before_ms, before_id) VALUES (?, ?, ?, ?)
 ON CONFLICT(thread_id) DO UPDATE SET
 	after_ms = MIN(after_ms, excluded.after_ms),
-	before_ms = excluded.before_ms,
-	before_id = excluded.before_id
+	before_ms = MAX(before_ms, excluded.before_ms),
+	before_id = CASE WHEN excluded.before_ms > before_ms THEN excluded.before_id ELSE before_id END
 `, g.ThreadID, g.AfterMS, g.BeforeMS, g.BeforeID)
 	if err != nil {
 		return fmt.Errorf("add history gap: %w", err)

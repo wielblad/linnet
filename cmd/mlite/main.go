@@ -1799,6 +1799,9 @@ func showMain() {
 	}
 	pSetForegroundWindow.Call(hMain)
 	refresh()
+	if t, ok := threadByID(selectedID); ok { // it may have moved on while the window was hidden
+		be.fillGap(t)
+	}
 }
 
 func trayMenu() {
