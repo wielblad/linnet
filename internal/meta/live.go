@@ -161,7 +161,8 @@ func ApplyEvent(ctx context.Context, s *store.Store, evt Event) (bool, error) {
 	case evt.Table != nil:
 		return true, ApplyTable(ctx, s, evt.Table)
 	case evt.live != nil:
-		return true, applyLiveMessage(ctx, s, *evt.live)
+		// Whole or not at all: a stand-in must not come between the conversation and the message.
+		return true, s.InTx(ctx, func(s *store.Store) error { return applyLiveMessage(ctx, s, *evt.live) })
 	case evt.reaction != nil:
 		return true, s.SetReaction(ctx, *evt.reaction)
 	case evt.change != nil:

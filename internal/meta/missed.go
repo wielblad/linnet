@@ -32,23 +32,25 @@ const missedWait = 15 * time.Second
 type missed struct {
 	mu      sync.Mutex
 	waiting map[string]*time.Timer
+	stopped bool
 }
 
 func (m *missed) wait(id string, after time.Duration, then func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.waiting[id] != nil {
+	if m.stopped || m.waiting[id] != nil {
 		return // asked again and still not readable: the first wait goes on
 	}
 	if m.waiting == nil {
 		m.waiting = make(map[string]*time.Timer)
 	}
 	m.waiting[id] = time.AfterFunc(after, func() {
+		// Kept locked to the end: the message or a disconnection that comes now has to wait
+		// until the stand-in is in its place, or it would miss it.
 		m.mu.Lock()
-		_, still := m.waiting[id]
-		delete(m.waiting, id)
-		m.mu.Unlock()
-		if still {
+		defer m.mu.Unlock()
+		if _, still := m.waiting[id]; still {
+			delete(m.waiting, id)
 			then()
 		}
 	})
@@ -69,13 +71,13 @@ func (m *missed) stop() {
 	for _, t := range m.waiting {
 		t.Stop()
 	}
-	m.waiting = nil
+	m.waiting, m.stopped = nil, true
 }
 
 // decodeMissed makes the message that stands for an unreadable one. What Messenger itself does
 // not show when it fails, such as a reaction, stays silent, and so do one's own messages.
 func decodeMissed(evt *events.UndecryptableMessage) (liveMessage, bool) {
-	if evt.DecryptFailMode == events.DecryptFailHide || evt.Info.IsFromMe || evt.Info.Edit != "" || evt.Info.ID == "" {
+	if evt.DecryptFailMode == events.DecryptFailHide || evt.Info.IsFromMe || evt.Info.Type == "reaction" || evt.Info.Edit != "" || evt.Info.ID == "" {
 		return liveMessage{}, false
 	}
 	threadID, senderID, threadType, ok := livePlace(evt.Info)

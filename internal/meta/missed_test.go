@@ -101,22 +101,27 @@ func TestStandInForUnreadableMessage(t *testing.T) {
 
 	// A stand-in for something that was no message goes away; a real message never does.
 	other, _ := decodeMissed(undecryptable("wa-2"))
+	other.message.Timestamp = other.message.Timestamp.Add(time.Hour)
+	if err := s.SetLastRead(ctx, 100, live.message.Timestamp); err != nil {
+		t.Fatalf("SetLastRead: %v", err)
+	}
 	apply(Event{live: &other}, true)
 	apply(Event{resent: "wa-2"}, true)
 	apply(Event{resent: "wa-1"}, false)
 	texts("hi")
-	if thread, err := s.GetThread(ctx, 100); err != nil || thread.LastPreview != "hi" {
+	if thread, err := s.GetThread(ctx, 100); err != nil || thread.LastPreview != "hi" || thread.Unread() {
 		t.Fatalf("thread after: %+v err=%v", thread, err)
 	}
 }
 
 func TestSilentFailuresHaveNoStandIn(t *testing.T) {
 	t.Parallel()
-	hidden, own, edit := undecryptable("a"), undecryptable("b"), undecryptable("c")
+	hidden, own, edit, heart := undecryptable("a"), undecryptable("b"), undecryptable("c"), undecryptable("d")
+	heart.Info.Type = "reaction"
 	hidden.DecryptFailMode = events.DecryptFailHide
 	own.Info.IsFromMe = true
 	edit.Info.Edit = types.EditAttributeMessageEdit
-	for i, evt := range []*events.UndecryptableMessage{hidden, own, edit} {
+	for i, evt := range []*events.UndecryptableMessage{hidden, own, edit, heart} {
 		if _, ok := decodeMissed(evt); ok {
 			t.Errorf("case %d has a stand-in", i)
 		}
@@ -136,6 +141,7 @@ func TestMissedWaitsForTheMessage(t *testing.T) {
 	}
 	m.wait("late", 50*time.Millisecond, func() { shown <- "late" })
 	m.stop()
+	m.wait("after", time.Millisecond, func() { shown <- "after" })
 	select {
 	case got := <-shown:
 		t.Fatalf("shown %q", got)
