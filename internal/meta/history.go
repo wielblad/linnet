@@ -33,6 +33,7 @@ const (
 	// olderEmptyPages is how many pages in a row may bring nothing to show before the reader
 	// is handed back the wheel: records the program does not show still fill a page.
 	olderEmptyPages = 5
+	pageUnopened    = 4 // this many messages and none of them opened: the key is at fault
 	olderStalledMax = 3 // attempts, in one run of the program, at a place the server does not move back from
 )
 
@@ -394,10 +395,11 @@ func olderVerdict(more bool, next, asked int64, moved bool) (verdict bool, curso
 }
 
 // decryptPage opens the messages of a page. One that cannot be opened used to stop the whole
-// page, and with it everything older in the conversation: it is left out, unless none opens.
+// page, and with it everything older in the conversation: it is left out. Where none opens and
+// there are more than a few, a key is missing rather than a message broken: that is a failure.
 func decryptPage(page *securehistory.MessageRange, open func(*securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error)) ([]*securehistory.DecryptedMessage, error) {
 	messages, err := open(page)
-	if err == nil || len(page.Messages) < 2 {
+	if err == nil {
 		return messages, err
 	}
 	failed := 0
@@ -411,7 +413,7 @@ func decryptPage(page *securehistory.MessageRange, open func(*securehistory.Mess
 		}
 		messages = append(messages, got...)
 	}
-	if len(messages) == 0 {
+	if len(messages) == 0 && failed >= pageUnopened {
 		return nil, err
 	}
 	log.Warn().Err(err).Int("left_out", failed).Int("opened", len(messages)).Msg("some messages of an encrypted page could not be opened")

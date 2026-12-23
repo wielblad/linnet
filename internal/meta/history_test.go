@@ -49,8 +49,8 @@ func TestDecryptPage(t *testing.T) {
 		}
 		return out, nil
 	}
-	page := &securehistory.MessageRange{Messages: []*securehistory.ArchiveMessage{{}, {}, {}}}
-	for n, want := range []int{3, 2, 1, 0} {
+	page := &securehistory.MessageRange{Messages: []*securehistory.ArchiveMessage{{}, {}, {}, {}}}
+	for n, want := range []int{4, 3, 2, 1, 0} {
 		if n > 0 {
 			bad[page.Messages[n-1]] = true
 		}
@@ -59,7 +59,11 @@ func TestDecryptPage(t *testing.T) {
 			t.Errorf("%d broken: %d opened, err %v", n, len(got), err)
 		}
 	}
-	if len(page.Messages) != 3 {
+	if len(page.Messages) != 4 {
 		t.Error("the page itself was changed")
+	}
+	// The last page of a conversation may hold one message only.
+	if got, err := decryptPage(&securehistory.MessageRange{Messages: page.Messages[:1]}, open); len(got) != 0 || err != nil {
+		t.Errorf("a single broken message: %d opened, err %v", len(got), err)
 	}
 }
