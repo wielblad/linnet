@@ -54,6 +54,19 @@ var tones = []struct {
 		{freq: 1110, start: 0.075, decay: 0.07, gain: 0.8, glide: 1.15, glideTime: 0.03}}},
 }
 
+// typingTone is three soft taps, played when someone starts writing. It is no message sound.
+var typingTone = sync.OnceValue(func() []byte {
+	tap := func(freq, start, gain float64) toneNote {
+		return toneNote{freq: freq, start: start, decay: 0.012, gain: gain, glide: 0.7, glideTime: 0.02}
+	}
+	w := synthTone(0.42, []toneNote{tap(520, 0, 1), tap(470, 0.12, 0.8), tap(540, 0.24, 0.9)})
+	for i := 44; i+1 < len(w); i += 2 { // much quieter than a message
+		v := int16(binary.LittleEndian.Uint16(w[i:])) / 3
+		binary.LittleEndian.PutUint16(w[i:], uint16(v))
+	}
+	return w
+})
+
 var toneCache struct {
 	sync.Mutex
 	wav map[string][]byte

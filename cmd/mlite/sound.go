@@ -119,6 +119,12 @@ func playTone(id string) bool {
 	return r != 0
 }
 
+// playTyping plays the taps of someone writing, unless another sound is playing now.
+func playTyping() {
+	const async, noDefault, memory, noStop = 0x0001, 0x0002, 0x0004, 0x0010
+	pPlaySoundW.Call(uintptr(unsafe.Pointer(&typingTone()[0])), 0, memory|async|noDefault|noStop)
+}
+
 // soundLine tells which sound is chosen, and says when its file is not on this computer.
 func soundLine() string {
 	if cfg.Tone == "" {

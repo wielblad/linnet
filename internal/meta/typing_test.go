@@ -38,6 +38,11 @@ func TestTypingFromEvent(t *testing.T) {
 			{ThreadKey: 42, SenderId: 7, IsTyping: true},
 		}}}, []Typing{{ThreadID: 42, SenderID: 7, Active: true}}},
 		{"e2ee", Event{typing: []Typing{presence}}, []Typing{{ThreadID: 900, SenderID: 200, Active: true}}},
+		{"a message ends it", Event{Table: &table.LSTable{LSInsertMessage: []*table.LSInsertMessage{
+			{ThreadKey: 42, SenderId: 7, MessageId: "m"},
+		}}}, []Typing{{ThreadID: 42, SenderID: 7, Ended: true}}},
+		{"an encrypted message ends it", Event{live: &liveMessage{message: store.Message{ThreadID: 900, SenderID: 200}}},
+			[]Typing{{ThreadID: 900, SenderID: 200, Ended: true}}},
 		{"none", Event{Type: "connected"}, nil},
 	}
 	for _, tt := range tests {

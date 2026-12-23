@@ -17,19 +17,75 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+
+	"lazyfmess/internal/meta"
 )
 
 const (
 	itTyping  = 100             // the dots under the last message: not a message, only a state
-	typingFor = 8 * time.Second // the news is repeated every few seconds while it lasts
+	typingFor = 5 * time.Second // the news is repeated every 3 seconds while it lasts
 )
 
 var (
-	typingWho    sync.Map // conversation -> who is writing there; written where the news arrives
 	typingDebug  = os.Getenv("MLITE_TYPING_DEBUG") != ""
 	typingShow   = os.Getenv("MLITE_TYPING") // for looking at the dots only: a conversation, or "all"
 	presenceSent bool                        // what Messenger was last told: here, or away
 )
+
+// typingNews is what has arrived and not been taken by the window yet.
+var typingNews struct {
+	sync.Mutex
+	list    []meta.Typing
+	writing map[int64]bool // conversations where someone has been said to write
+}
+
+// typingNote keeps a piece of news for the window. It reports false for the end of writing
+// where nobody was: every message that arrives says as much.
+func typingNote(t meta.Typing) bool {
+	typingNews.Lock()
+	defer typingNews.Unlock()
+	if t.Active {
+		if typingNews.writing == nil {
+			typingNews.writing = map[int64]bool{}
+		}
+		typingNews.writing[t.ThreadID] = true
+	} else if !typingNews.writing[t.ThreadID] {
+		return false
+	}
+	typingNews.list = append(typingNews.list, t)
+	return true
+}
+
+// typingTake brings the news to the window.
+func typingTake() {
+	typingNews.Lock()
+	list := typingNews.list
+	typingNews.list = nil
+	typingNews.Unlock()
+	for _, t := range list {
+		typingArrived(t.ThreadID, t.SenderID, t.Active)
+	}
+}
+
+// typingHeard makes the quiet sound of someone starting to write, when it is wanted, in the
+// conversation being looked at.
+func typingHeard(id int64) {
+	if cfg.TypingSound && !cfg.DND && (paneShown(id) || (isForeground() && conversationShown(id))) {
+		playTyping()
+	}
+}
+
+// typingWriter is who is writing in the conversation; of several, the one heard of last.
+func typingWriter(id int64) int64 {
+	var who int64
+	var last time.Time
+	for w, until := range typingUntil[id] {
+		if until.After(last) {
+			who, last = w, until
+		}
+	}
+	return who
+}
 
 // typingNow reports whether someone is writing in the conversation at this moment.
 func typingNow(id int64) bool {
@@ -39,11 +95,13 @@ func typingNow(id int64) bool {
 	if typingShow == "all" || (typingShow != "" && typingShow == strconv.FormatInt(id, 10)) {
 		return true
 	}
-	until, ok := typingUntil[id]
-	if !ok {
-		return false
+	now := time.Now()
+	for who, until := range typingUntil[id] {
+		if !now.Before(until) {
+			delete(typingUntil[id], who)
+		}
 	}
-	if time.Now().Before(until) {
+	if len(typingUntil[id]) > 0 {
 		return true
 	}
 	delete(typingUntil, id)
@@ -125,21 +183,12 @@ func typingSync() {
 	headDotsTimer()
 }
 
-// typingStopped is a message arriving: whoever was writing it has finished.
-func typingStopped(id int64) {
-	if _, ok := typingUntil[id]; ok {
-		delete(typingUntil, id)
-		typingSync()
-	}
-}
-
 // paintTyping draws the dots as a bubble of the other person, at y on the screen.
 func paintTyping(g gfx, y int32, shadow uint32) {
 	x, by := dp(16), y+dp(8)
 	w, h := dp(54), dp(34)
 	if mv.group { // whose bubble it is, where their picture stands beside their messages
-		who, _ := typingWho.Load(mv.thread.ID)
-		id, _ := who.(int64)
+		id := typingWriter(mv.thread.ID)
 		if id == 0 || !g.avatar(id, dp(16), by+h-dp(28), dp(28)) {
 			g.ellipse(dp(16), by+h-dp(28), dp(28), dp(28), avatarColor(id))
 		}

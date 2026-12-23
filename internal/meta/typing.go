@@ -17,6 +17,7 @@ type Typing struct {
 	ThreadID int64
 	SenderID int64
 	Active   bool
+	Ended    bool // a message of theirs arrived
 }
 
 func (c *Client) SetTyping(ctx context.Context, thread store.Thread, active bool) error {
@@ -78,7 +79,12 @@ func (c *Client) sendPresence(ctx context.Context) error {
 	return nil
 }
 
+// TypingFromEvent reads who has started or stopped writing. A message arriving says so too:
+// whoever wrote it has finished, and Messenger does not always tell that apart.
 func TypingFromEvent(ctx context.Context, s *store.Store, evt Event) ([]Typing, error) {
+	if evt.live != nil {
+		return []Typing{{ThreadID: evt.live.message.ThreadID, SenderID: evt.live.message.SenderID, Ended: true}}, nil
+	}
 	if evt.Table == nil {
 		return evt.typing, nil
 	}
@@ -89,6 +95,16 @@ func TypingFromEvent(ctx context.Context, s *store.Store, evt Event) ([]Typing, 
 			return nil, err
 		}
 		out = append(out, Typing{ThreadID: key, SenderID: indicator.SenderId, Active: indicator.IsTyping})
+	}
+	for _, msg := range evt.Table.LSInsertMessage {
+		if msg == nil {
+			continue
+		}
+		key, err := resolveThreadKey(ctx, s, msg.ThreadKey)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Typing{ThreadID: key, SenderID: msg.SenderId, Ended: true})
 	}
 	return out, nil
 }
