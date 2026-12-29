@@ -69,6 +69,7 @@ type backend struct {
 	drops  atomic.Int32 // how many times the connection was lost
 	gapMu  sync.Mutex
 	known  meta.Known // how far the conversations reached before the connection
+	seen   meta.Known // how far they reached at the last snapshot of the inbox; under noteMu
 
 	done chan struct{}
 }
@@ -352,6 +353,9 @@ func (b *backend) run() {
 	b.mu.Unlock()
 	_ = client.SetPresence(b.ctx, b.here.Load()) // remembered now, said once connected
 
+	b.noteMu.Lock()
+	b.seen = nil
+	b.noteMu.Unlock()
 	b.rememberKnown() // before the connection brings the last message of each conversation
 	b.setStatus("Łączenie z Messengerem…")
 	if err := client.Connect(b.ctx); err != nil {
@@ -376,7 +380,14 @@ func (b *backend) run() {
 		log.Error().Err(err).Msg("sync inbox")
 	}
 	// Not whole, or broken off meanwhile: what was known is kept for the next connection.
-	b.noteGaps(err == nil && drops == b.drops.Load())
+	b.noteMu.Lock()
+	seen, seenErr := meta.NewestKnown(b.ctx, b.db)
+	b.noteGapsLocked(err == nil && drops == b.drops.Load())
+	if seenErr != nil {
+		log.Warn().Err(seenErr).Msg("remember known messages")
+	}
+	b.seen = seen
+	b.noteMu.Unlock()
 	_ = b.db.RepairThreadActivity(b.ctx)
 	b.armed.Store(true)
 	b.requestRefresh()
@@ -457,6 +468,9 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		return
 	}
 	meta.Stored(ctx)
+	if evt.Snapshot() {
+		b.noteSnapshot(evt)
+	}
 	if changed {
 		b.requestRefresh()
 	}
@@ -481,6 +495,10 @@ func (b *backend) rememberKnown() {
 func (b *backend) noteGaps(done bool) {
 	b.noteMu.Lock()
 	defer b.noteMu.Unlock()
+	b.noteGapsLocked(done)
+}
+
+func (b *backend) noteGapsLocked(done bool) {
 	b.gapMu.Lock()
 	known := maps.Clone(b.known)
 	b.gapMu.Unlock()
@@ -497,8 +515,35 @@ func (b *backend) noteGaps(done bool) {
 		b.known = nil
 	}
 	b.gapMu.Unlock()
+	b.tellGaps(noted)
+}
+
+// tellGaps has the conversations on the screen filled at once.
+func (b *backend) tellGaps(noted []int64) {
 	if h := b.hwnd.Load(); h != 0 && len(noted) > 0 {
-		postMsg(h, wmAppGaps, 0, 0) // the conversations on the screen are filled at once
+		postMsg(h, wmAppGaps, 0, 0)
+	}
+}
+
+// noteSnapshot notes what a snapshot of the inbox, already stored, has left out. It looks
+// from the snapshot before and not from the newest message stored: that may be one's own,
+// written after a message of someone else that has not come yet.
+func (b *backend) noteSnapshot(evt meta.Event) {
+	b.noteMu.Lock()
+	defer b.noteMu.Unlock()
+	if b.seen == nil {
+		return // still starting: the start notes the gaps itself
+	}
+	now, err := meta.NewestKnown(b.ctx, b.db)
+	if err == nil {
+		var noted []int64
+		if noted, err = meta.NoteGaps(b.ctx, b.db, evt.Beyond(b.seen)); err == nil {
+			b.seen = evt.Reached(b.seen, now)
+			b.tellGaps(noted)
+		}
+	}
+	if err != nil { // looked at again at the next snapshot
+		log.Warn().Err(err).Msg("note history gaps")
 	}
 }
 

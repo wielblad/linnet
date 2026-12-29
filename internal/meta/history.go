@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -123,7 +125,7 @@ func (c *Client) UnlockHistory(ctx context.Context, pin string) error {
 	if err != nil {
 		return fmt.Errorf("get history backup: %w", err)
 	}
-	recovery, err := history.RecoverPIN(ctx, backup, []byte(pin))
+	recovery, err := history.RecoverPIN(ctx, backup, pin)
 	if err != nil {
 		return fmt.Errorf("recover history pin: %w", err)
 	}
@@ -338,7 +340,7 @@ func (c *Client) olderEncryptedPages(ctx context.Context, s *store.Store, thread
 			device = updated
 		}
 		messages, noKey := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
-			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
+			return openArchive(ctx, page, device, threadID, c.AccountID(), isGroup)
 		})
 		keyAt := timestamp
 		if empty && timestamp == oldestMS {
@@ -476,6 +478,26 @@ func decryptPage(page *securehistory.MessageRange, open func(*securehistory.Mess
 	}
 	log.Warn().Err(err).Int("unopened", failed).Int("opened", len(messages)).Msg("some messages of an encrypted page could not be opened")
 	return messages, noKey
+}
+
+// openArchive opens a page, and like before returns an error when any message of it stayed
+// shut. The library itself now leaves such a message out and only logs why, so the reason is
+// read from its log.
+func openArchive(ctx context.Context, page *securehistory.MessageRange, device *securehistory.Device, threadID string, self int64, isGroup bool) ([]*securehistory.DecryptedMessage, error) {
+	var why archiveFailure
+	messages := page.Decrypt(zerolog.New(&why).WithContext(ctx), device, threadID, self, isGroup)
+	return messages, why.err
+}
+
+// archiveFailure keeps the reason of the first message the library could not open.
+type archiveFailure struct{ err error }
+
+func (f *archiveFailure) Write(line []byte) (int, error) {
+	var entry struct{ Message, Error string }
+	if f.err == nil && json.Unmarshal(line, &entry) == nil && entry.Message == "Failed to decrypt Messenger archive message" {
+		f.err = errors.New(entry.Error)
+	}
+	return len(line), nil
 }
 
 // keyMissing tells a message whose key or period is not known here from a broken one. The
@@ -643,7 +665,7 @@ func (c *Client) syncEncryptedPages(ctx context.Context, s *store.Store, thread 
 			device = updated
 		}
 		messages, noKey := decryptPage(rangeResp, func(page *securehistory.MessageRange) ([]*securehistory.DecryptedMessage, error) {
-			return page.Decrypt(device, threadID, c.AccountID(), isGroup)
+			return openArchive(ctx, page, device, threadID, c.AccountID(), isGroup)
 		})
 		stored := 0
 		if err := s.InTx(ctx, func(s *store.Store) error {

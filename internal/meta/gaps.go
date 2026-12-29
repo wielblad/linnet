@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -69,6 +70,43 @@ func NoteGaps(ctx context.Context, s *store.Store, known Known) ([]int64, error)
 		return nil, err
 	}
 	return noted, nil
+}
+
+// Snapshot reports whether the event brings the state of the inbox the library asked for, on
+// hearing that something has changed: for every conversation that moved on, its row and its
+// last messages, but not the ones before them.
+func (e Event) Snapshot() bool {
+	return e.Table != nil && len(e.Table.LSDeleteThenInsertThread) > 0 && len(e.Table.GetLSExecuteFirstBlockForSyncTransactionV4()) == 0
+}
+
+// Beyond returns the conversations of a snapshot that may be missing messages: those whose
+// messages it brought do not reach back to what was known.
+func (e Event) Beyond(known Known) Known {
+	out := Known{}
+	for _, thread := range e.Table.LSDeleteThenInsertThread {
+		was, ok := known[thread.ThreadKey]
+		if !ok {
+			continue
+		}
+		if page, ok := pageOf(e.Table, thread.ThreadKey); ok && page.at == 0 && page.minMS > 0 && page.minMS <= was {
+			continue
+		}
+		out[thread.ThreadKey] = was
+	}
+	return out
+}
+
+// Reached says how far the conversations of a snapshot are known after it, given how far they
+// were before it and are now. Nothing is said beyond the last activity the snapshot knew of:
+// what is stored from after it may have come around messages that are still missing.
+func (e Event) Reached(before, now Known) Known {
+	out := maps.Clone(before)
+	for _, thread := range e.Table.LSDeleteThenInsertThread {
+		if at, ok := now[thread.ThreadKey]; ok {
+			out[thread.ThreadKey] = max(before[thread.ThreadKey], min(at, thread.LastActivityTimestampMs))
+		}
+	}
+	return out
 }
 
 // historyPage is what the server says about one page of messages.

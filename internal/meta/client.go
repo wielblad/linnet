@@ -57,6 +57,7 @@ type Client struct {
 	cookieMu      sync.Mutex
 	savedCookies  map[string]string
 	savedNative   *session.NativeSession
+	requests      *pacedTransport // of the library
 	ready         chan struct{}
 	connectErr    error
 	stopMu        sync.Mutex
@@ -81,6 +82,7 @@ func New(sess *session.Cookies, dataDir string, logWriter io.Writer, handler Eve
 	cli.savedNative = sess.NativeSession
 	cli.mx = messagix.NewClient(mc, logger, &messagix.Config{})
 	cli.mx.SetEventHandler(cli.onEvent)
+	cli.requests = paceMailbox(cli.mx.GetHTTP())
 	if sess.NativeSession != nil {
 		native, err := toMessagixNative(sess.NativeSession)
 		if err != nil {
@@ -432,6 +434,10 @@ func toMessagixCookies(sess *session.Cookies) (*cookies.Cookies, error) {
 }
 
 func (c *Client) onEvent(ctx context.Context, evt any) {
+	switch evt.(type) {
+	case *messagix.ConnectedEvent, *messagix.ReconnectedEvent:
+		c.requests.open.Store(true) // from now on the inbox is asked for over and over
+	}
 	if c.handler == nil {
 		return
 	}
