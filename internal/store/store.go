@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -70,6 +71,58 @@ type Message struct {
 	// longer it was held, the larger it is shown. 0 is an ordinary message.
 	EmojiSize int64
 	Reactions []Reaction
+	// More holds the attachments after the first: several photos sent at once from Messenger
+	// are one message. See Parts.
+	More []Attachment
+	// PartOf is the ID of the message this one shows a further attachment of, and PartFollows
+	// says that another attachment of the same message comes next. Set only by Parts.
+	PartOf      string
+	PartFollows bool
+}
+
+type Attachment struct {
+	Kind       string `json:"kind"`
+	URL        string `json:"url"`
+	Mime       string `json:"mime,omitempty"`
+	Name       string `json:"name,omitempty"`
+	DurationMs int64  `json:"ms,omitempty"`
+}
+
+// Parts returns the message as one message for each of its attachments, for showing. The
+// first keeps the ID, the words and the quote; the others have IDs of their own, which mean
+// nothing outside this computer: Whole gives back what the server knows.
+func (m Message) Parts() []Message {
+	if len(m.More) == 0 || m.Unsent {
+		return []Message{m}
+	}
+	first := m
+	first.PartFollows = true
+	parts := append(make([]Message, 0, 1+len(m.More)), first)
+	for i, a := range m.More {
+		parts = append(parts, Message{
+			ID: fmt.Sprintf("%s#%d", m.ID, i+2), PartOf: m.ID, PartFollows: i+1 < len(m.More),
+			ThreadID: m.ThreadID, SenderID: m.SenderID, SenderName: m.SenderName, Timestamp: m.Timestamp,
+			MediaKind: a.Kind, MediaURL: a.URL, MediaMime: a.Mime, MediaName: a.Name, MediaDurationMs: a.DurationMs,
+			Reactions: m.Reactions,
+		})
+	}
+	return parts
+}
+
+// Whole returns the message under the ID the server knows it by.
+func (m Message) Whole() Message {
+	if m.PartOf != "" {
+		m.ID, m.PartOf = m.PartOf, ""
+	}
+	return m
+}
+
+func attachmentsText(more []Attachment) string {
+	if len(more) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(more) // plain strings and numbers: cannot fail
+	return string(raw)
 }
 
 type Reaction struct {
@@ -217,6 +270,7 @@ CREATE INDEX IF NOT EXISTS messages_thread_ts ON messages(thread_id, timestamp_m
 		`ALTER TABLE messages ADD COLUMN link_image TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE messages ADD COLUMN link_ref TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE messages ADD COLUMN emoji_size INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE messages ADD COLUMN media_more TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := s.q.ExecContext(ctx, stmt); err != nil {
 			if !isDuplicateColumn(err) {
@@ -350,9 +404,9 @@ INSERT INTO messages (
 	id, thread_id, sender_id, text, timestamp_ms, pending, error,
 	media_kind, media_url, media_mime, media_name, media_duration_ms,
 	reply_to_id, reply_text, reply_sender_id, edited, unsent, media_ref,
-	link_url, link_title, link_image, link_ref, emoji_size
+	link_url, link_title, link_image, link_ref, emoji_size, media_more
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	thread_id=excluded.thread_id,
 	sender_id=excluded.sender_id,
@@ -375,11 +429,12 @@ ON CONFLICT(id) DO UPDATE SET
 	link_title=CASE WHEN messages.unsent = 1 OR excluded.unsent = 1 THEN '' WHEN excluded.link_title = '' THEN messages.link_title ELSE excluded.link_title END,
 	link_image=CASE WHEN messages.unsent = 1 OR excluded.unsent = 1 THEN '' WHEN excluded.link_image = '' THEN messages.link_image ELSE excluded.link_image END,
 	link_ref=CASE WHEN messages.unsent = 1 OR excluded.unsent = 1 THEN '' WHEN excluded.link_ref = '' THEN messages.link_ref ELSE excluded.link_ref END,
-	emoji_size=MAX(messages.emoji_size, excluded.emoji_size)
+	emoji_size=MAX(messages.emoji_size, excluded.emoji_size),
+	media_more=CASE WHEN messages.unsent = 1 OR excluded.unsent = 1 THEN '' WHEN excluded.media_more = '' THEN messages.media_more ELSE excluded.media_more END
 `, m.ID, m.ThreadID, m.SenderID, m.Text, m.Timestamp.UnixMilli(), boolInt(m.Pending), m.Error,
 		m.MediaKind, m.MediaURL, m.MediaMime, m.MediaName, m.MediaDurationMs,
 		m.ReplyToID, m.ReplyText, m.ReplySenderID, boolInt(m.Edited), boolInt(m.Unsent), m.MediaRef,
-		m.LinkURL, m.LinkTitle, m.LinkImage, m.LinkRef, m.EmojiSize)
+		m.LinkURL, m.LinkTitle, m.LinkImage, m.LinkRef, m.EmojiSize, attachmentsText(m.More))
 	if err != nil {
 		return fmt.Errorf("upsert message: %w", err)
 	}
@@ -476,7 +531,7 @@ SELECT m.id, m.thread_id, m.sender_id, COALESCE(c.name, ''), m.text, m.timestamp
 		ELSE '' END,
 	CASE WHEN m.reply_sender_id != 0 THEN m.reply_sender_id ELSE COALESCE(r.sender_id, 0) END,
 	COALESCE(rc.name, ''), m.edited, m.unsent, m.media_ref,
-	m.link_url, m.link_title, m.link_image, m.link_ref, m.emoji_size
+	m.link_url, m.link_title, m.link_image, m.link_ref, m.emoji_size, m.media_more
 FROM messages m
 LEFT JOIN contacts c ON c.id = m.sender_id
 LEFT JOIN messages r ON m.reply_to_id != '' AND r.id = m.reply_to_id
@@ -493,16 +548,20 @@ ORDER BY m.timestamp_ms ASC, m.id ASC
 		var m Message
 		var ms int64
 		var pending int
+		var more string
 		if err := rows.Scan(
 			&m.ID, &m.ThreadID, &m.SenderID, &m.SenderName, &m.Text, &ms, &pending, &m.Error,
 			&m.MediaKind, &m.MediaURL, &m.MediaMime, &m.MediaName, &m.MediaDurationMs,
 			&m.ReplyToID, &m.ReplyText, &m.ReplySenderID, &m.ReplySenderName, &m.Edited, &m.Unsent, &m.MediaRef,
-			&m.LinkURL, &m.LinkTitle, &m.LinkImage, &m.LinkRef, &m.EmojiSize,
+			&m.LinkURL, &m.LinkTitle, &m.LinkImage, &m.LinkRef, &m.EmojiSize, &more,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		m.Timestamp = time.UnixMilli(ms)
 		m.Pending = pending != 0
+		if more != "" {
+			_ = json.Unmarshal([]byte(more), &m.More) // unreadable: the first attachment is still shown
+		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -549,7 +608,7 @@ func (s *Store) EditMessage(ctx context.Context, id, text string) error {
 
 func (s *Store) UnsendMessage(ctx context.Context, id string) error {
 	_, err := s.q.ExecContext(ctx, `
-UPDATE messages SET unsent = 1, text = '', media_kind = '', media_url = '', media_mime = '', media_name = '', media_duration_ms = 0,
+UPDATE messages SET unsent = 1, text = '', media_kind = '', media_url = '', media_mime = '', media_name = '', media_duration_ms = 0, media_more = '',
 	link_url = '', link_title = '', link_image = '', link_ref = ''
 WHERE id = ?
 `, id)
