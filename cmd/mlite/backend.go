@@ -212,6 +212,15 @@ func (b *backend) askLogin(expired bool) {
 	}
 }
 
+// setConnected says that the program is connected, or that it is and yet misses messages.
+func (b *backend) setConnected() {
+	if client := b.current(); client != nil && client.InboxRefused() {
+		b.setStatus("Messenger wymaga sprawdzenia konta")
+		return
+	}
+	b.setStatus("Połączono")
+}
+
 // notice shows a message about one failed action for a few seconds.
 func (b *backend) notice(s string) {
 	b.mu.Lock()
@@ -371,7 +380,16 @@ func (b *backend) run() {
 	if err := meta.ApplyTable(b.ctx, b.db, client.InitialTable()); err != nil {
 		log.Error().Err(err).Msg("apply initial table")
 	}
-	b.noteGaps(false)
+	// First how far everything reaches, then the gaps: what comes in between is noted twice
+	// rather than not at all.
+	b.noteMu.Lock()
+	seen, err := meta.NewestKnown(b.ctx, b.db)
+	if err != nil {
+		log.Warn().Err(err).Msg("remember known messages")
+	}
+	b.noteGapsLocked(false)
+	b.seen = seen
+	b.noteMu.Unlock()
 	b.requestRefresh()
 	b.setStatus("Połączono · synchronizacja rozmów…")
 	drops := b.drops.Load()
@@ -380,18 +398,11 @@ func (b *backend) run() {
 		log.Error().Err(err).Msg("sync inbox")
 	}
 	// Not whole, or broken off meanwhile: what was known is kept for the next connection.
-	b.noteMu.Lock()
-	seen, seenErr := meta.NewestKnown(b.ctx, b.db)
-	b.noteGapsLocked(err == nil && drops == b.drops.Load())
-	if seenErr != nil {
-		log.Warn().Err(seenErr).Msg("remember known messages")
-	}
-	b.seen = seen
-	b.noteMu.Unlock()
+	b.noteGaps(err == nil && drops == b.drops.Load())
 	_ = b.db.RepairThreadActivity(b.ctx)
 	b.armed.Store(true)
 	b.requestRefresh()
-	b.setStatus("Połączono")
+	b.setConnected()
 	// Encrypted chats: the server does not know their last message, so fetch the newest
 	// page of each in the background and let the list reorder itself.
 	if err := client.SyncRecentEncrypted(b.ctx, b.db); err != nil {
@@ -429,6 +440,11 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		return
 	case evt.Type == "permanent_error" && evt.Err != nil:
 		b.setStatus("Błąd: " + evt.Err.Error())
+	case evt.Type == meta.InboxRefused:
+		log.Error().Msg("inbox refused: the account has to be checked")
+		b.setConnected()
+		b.notice("Messenger wymaga sprawdzenia konta. Otwórz Messengera w przeglądarce i zrób, o co prosi, a potem uruchom Linneta ponownie. Do tego czasu nowe wiadomości z rozmów bez szyfrowania nie będą przychodzić.")
+		return
 	case evt.Type == "transient_disconnect":
 		b.setStatus("Rozłączono, ponawiam…")
 		b.drops.Add(1)
@@ -450,7 +466,7 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		return
 	case evt.Type == "reconnected" || evt.Type == "connected":
 		if b.armed.Load() {
-			b.setStatus("Połączono")
+			b.setConnected()
 		}
 		if evt.Type == "reconnected" { // what was read while the connection was down is told now
 			b.mediaRetry.Store(true)

@@ -13,6 +13,10 @@ import (
 	"lazyfmess/internal/store"
 )
 
+// InboxRefused is the type of the event that says Messenger wants the account checked, and
+// that messages of conversations that are not encrypted no longer come until a restart.
+const InboxRefused = "inbox_refused"
+
 type Event struct {
 	Type     string
 	Table    *table.LSTable
