@@ -899,6 +899,8 @@ func consumerText(msg *waConsumerApplication.ConsumerApplication) (string, bool)
 		return "[sticker]", true
 	case *waConsumerApplication.ConsumerApplication_Content_AudioMessage:
 		return "[audio]", true
+	case *waConsumerApplication.ConsumerApplication_Content_DocumentMessage:
+		return "[file]", true
 	default:
 		return "", false
 	}
