@@ -478,6 +478,9 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		// messages: what was known has to be kept until then.
 		b.noteGaps(b.armed.Load())
 	}
+	if evt.Snapshot() {
+		b.beforeSnapshot()
+	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {
 		log.Error().Err(err).Str("event", evt.Type).Msg("apply event")
@@ -539,6 +542,24 @@ func (b *backend) tellGaps(noted []int64) {
 	if h := b.hwnd.Load(); h != 0 && len(noted) > 0 {
 		postMsg(h, wmAppGaps, 0, 0)
 	}
+}
+
+// beforeSnapshot remembers how far the conversations reach that were not known at the start,
+// such as those of the later pages of the list: a snapshot about to be stored may leave out
+// messages of theirs too.
+func (b *backend) beforeSnapshot() {
+	b.noteMu.Lock()
+	defer b.noteMu.Unlock()
+	if b.seen == nil {
+		return
+	}
+	now, err := meta.NewestKnown(b.ctx, b.db)
+	if err != nil {
+		log.Warn().Err(err).Msg("remember known messages")
+		return
+	}
+	maps.Copy(now, b.seen) // what is remembered already stays
+	b.seen = now
 }
 
 // noteSnapshot notes what a snapshot of the inbox, already stored, has left out. It looks

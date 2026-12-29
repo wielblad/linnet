@@ -45,7 +45,15 @@ func TestSnapshotNotesGap(t *testing.T) {
 	if b.seen[7] != 3000 {
 		t.Errorf("seen up to %d", b.seen[7])
 	}
-	if th, err := db.GetThread(ctx, 7); err != nil || th.UpdatedAt.UnixMilli() != 3000 {
+	if err := db.CloseGap(ctx, store.Gap{ThreadID: 7, BeforeID: "own"}); err != nil {
+		t.Fatal(err)
+	}
+	b.seen = meta.Known{} // the conversation was brought only by a later page of the list
+	bring("later", 2, 5000)
+	if gap, ok, err := db.ThreadGap(ctx, 7); err != nil || !ok || gap.AfterMS != 3000 || gap.BeforeMS != 5000 {
+		t.Errorf("not known at the start: gap %+v %v %v", gap, ok, err)
+	}
+	if th, err := db.GetThread(ctx, 7); err != nil || th.UpdatedAt.UnixMilli() != 5000 {
 		t.Errorf("thread %+v %v", th, err)
 	}
 }
