@@ -57,6 +57,7 @@ type Client struct {
 	cookieMu      sync.Mutex
 	savedCookies  map[string]string
 	savedNative   *session.NativeSession
+	requests      *pacedTransport // of the library
 	ready         chan struct{}
 	connectErr    error
 	stopMu        sync.Mutex
@@ -81,6 +82,12 @@ func New(sess *session.Cookies, dataDir string, logWriter io.Writer, handler Eve
 	cli.savedNative = sess.NativeSession
 	cli.mx = messagix.NewClient(mc, logger, &messagix.Config{})
 	cli.mx.SetEventHandler(cli.onEvent)
+	cli.requests = paceMailbox(cli.mx.GetHTTP())
+	cli.requests.refused = func() {
+		if handler != nil {
+			handler(context.Background(), Event{Type: InboxRefused})
+		}
+	}
 	if sess.NativeSession != nil {
 		native, err := toMessagixNative(sess.NativeSession)
 		if err != nil {
@@ -214,12 +221,19 @@ func (c *Client) connect(ctx context.Context) error {
 			c.initial = initial
 		case errors.Is(err, httpclient.ErrTokenInvalidated):
 			return fmt.Errorf("load messages page: %w", mapConnectError(err))
+		default:
+			// The failed loading has reset part of what the state held, among it whether the
+			// inbox has to be asked for: without it no message would come until a restart.
+			if err := c.loadCachedState(); err != nil {
+				return err
+			}
 		}
 	}
 
 	if err := c.setupE2EE(ctx); err != nil {
 		return err
 	}
+	c.requests.open.Store(true) // from now on the inbox is asked for over and over
 	if err := c.mx.Connect(ctx); err != nil {
 		return fmt.Errorf("connect socket: %w", err)
 	}
@@ -440,7 +454,11 @@ func (c *Client) onEvent(ctx context.Context, evt any) {
 	}
 	switch e := evt.(type) {
 	case *table.LSTable:
-		c.handler(ctx, Event{Type: "table", Table: e, self: c.AccountID()})
+		event := Event{Type: "table", Table: e, self: c.AccountID()}
+		if event.Snapshot() {
+			c.requests.pace.news()
+		}
+		c.handler(ctx, event)
 	case *messagix.ConnectedEvent:
 		c.handler(ctx, Event{Type: "connected"})
 	case *messagix.ReconnectedEvent:

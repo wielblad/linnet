@@ -69,6 +69,7 @@ type backend struct {
 	drops  atomic.Int32 // how many times the connection was lost
 	gapMu  sync.Mutex
 	known  meta.Known // how far the conversations reached before the connection
+	seen   meta.Known // how far they reached at the last snapshot of the inbox; under noteMu
 
 	done chan struct{}
 }
@@ -209,6 +210,15 @@ func (b *backend) askLogin(expired bool) {
 		}
 		postMsg(h, wmAppLogin, reason, 0)
 	}
+}
+
+// setConnected says that the program is connected, or that it is and yet misses messages.
+func (b *backend) setConnected() {
+	if client := b.current(); client != nil && client.InboxRefused() {
+		b.setStatus("Messenger wymaga sprawdzenia konta")
+		return
+	}
+	b.setStatus("Połączono")
 }
 
 // notice shows a message about one failed action for a few seconds.
@@ -352,6 +362,9 @@ func (b *backend) run() {
 	b.mu.Unlock()
 	_ = client.SetPresence(b.ctx, b.here.Load()) // remembered now, said once connected
 
+	b.noteMu.Lock()
+	b.seen = nil
+	b.noteMu.Unlock()
 	b.rememberKnown() // before the connection brings the last message of each conversation
 	b.setStatus("Łączenie z Messengerem…")
 	if err := client.Connect(b.ctx); err != nil {
@@ -367,7 +380,16 @@ func (b *backend) run() {
 	if err := meta.ApplyTable(b.ctx, b.db, client.InitialTable()); err != nil {
 		log.Error().Err(err).Msg("apply initial table")
 	}
-	b.noteGaps(false)
+	// First how far everything reaches, then the gaps: what comes in between is noted twice
+	// rather than not at all.
+	b.noteMu.Lock()
+	seen, err := meta.NewestKnown(b.ctx, b.db)
+	if err != nil {
+		log.Warn().Err(err).Msg("remember known messages")
+	}
+	b.noteGapsLocked(false)
+	b.seen = seen
+	b.noteMu.Unlock()
 	b.requestRefresh()
 	b.setStatus("Połączono · synchronizacja rozmów…")
 	drops := b.drops.Load()
@@ -380,7 +402,7 @@ func (b *backend) run() {
 	_ = b.db.RepairThreadActivity(b.ctx)
 	b.armed.Store(true)
 	b.requestRefresh()
-	b.setStatus("Połączono")
+	b.setConnected()
 	// Encrypted chats: the server does not know their last message, so fetch the newest
 	// page of each in the background and let the list reorder itself.
 	if err := client.SyncRecentEncrypted(b.ctx, b.db); err != nil {
@@ -418,6 +440,11 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		return
 	case evt.Type == "permanent_error" && evt.Err != nil:
 		b.setStatus("Błąd: " + evt.Err.Error())
+	case evt.Type == meta.InboxRefused:
+		log.Error().Msg("inbox refused: the account has to be checked")
+		b.setConnected()
+		b.notice("Messenger wymaga sprawdzenia konta. Otwórz Messengera w przeglądarce i zrób, o co prosi, a potem uruchom Linneta ponownie. Do tego czasu nowe wiadomości z rozmów bez szyfrowania nie będą przychodzić.")
+		return
 	case evt.Type == "transient_disconnect":
 		b.setStatus("Rozłączono, ponawiam…")
 		b.drops.Add(1)
@@ -439,7 +466,7 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		return
 	case evt.Type == "reconnected" || evt.Type == "connected":
 		if b.armed.Load() {
-			b.setStatus("Połączono")
+			b.setConnected()
 		}
 		if evt.Type == "reconnected" { // what was read while the connection was down is told now
 			b.mediaRetry.Store(true)
@@ -451,12 +478,18 @@ func (b *backend) onEvent(ctx context.Context, evt meta.Event) {
 		// messages: what was known has to be kept until then.
 		b.noteGaps(b.armed.Load())
 	}
+	if evt.Snapshot() {
+		b.beforeSnapshot()
+	}
 	changed, err := meta.ApplyEvent(ctx, b.db, evt)
 	if err != nil {
 		log.Error().Err(err).Str("event", evt.Type).Msg("apply event")
 		return
 	}
 	meta.Stored(ctx)
+	if evt.Snapshot() {
+		b.noteSnapshot(evt)
+	}
 	if changed {
 		b.requestRefresh()
 	}
@@ -481,6 +514,10 @@ func (b *backend) rememberKnown() {
 func (b *backend) noteGaps(done bool) {
 	b.noteMu.Lock()
 	defer b.noteMu.Unlock()
+	b.noteGapsLocked(done)
+}
+
+func (b *backend) noteGapsLocked(done bool) {
 	b.gapMu.Lock()
 	known := maps.Clone(b.known)
 	b.gapMu.Unlock()
@@ -497,8 +534,53 @@ func (b *backend) noteGaps(done bool) {
 		b.known = nil
 	}
 	b.gapMu.Unlock()
+	b.tellGaps(noted)
+}
+
+// tellGaps has the conversations on the screen filled at once.
+func (b *backend) tellGaps(noted []int64) {
 	if h := b.hwnd.Load(); h != 0 && len(noted) > 0 {
-		postMsg(h, wmAppGaps, 0, 0) // the conversations on the screen are filled at once
+		postMsg(h, wmAppGaps, 0, 0)
+	}
+}
+
+// beforeSnapshot remembers how far the conversations reach that were not known at the start,
+// such as those of the later pages of the list: a snapshot about to be stored may leave out
+// messages of theirs too.
+func (b *backend) beforeSnapshot() {
+	b.noteMu.Lock()
+	defer b.noteMu.Unlock()
+	if b.seen == nil {
+		return
+	}
+	now, err := meta.NewestKnown(b.ctx, b.db)
+	if err != nil {
+		log.Warn().Err(err).Msg("remember known messages")
+		return
+	}
+	maps.Copy(now, b.seen) // what is remembered already stays
+	b.seen = now
+}
+
+// noteSnapshot notes what a snapshot of the inbox, already stored, has left out. It looks
+// from the snapshot before and not from the newest message stored: that may be one's own,
+// written after a message of someone else that has not come yet.
+func (b *backend) noteSnapshot(evt meta.Event) {
+	b.noteMu.Lock()
+	defer b.noteMu.Unlock()
+	if b.seen == nil {
+		return // still starting: the start notes the gaps itself
+	}
+	now, err := meta.NewestKnown(b.ctx, b.db)
+	if err == nil {
+		var noted []int64
+		if noted, err = meta.NoteGaps(b.ctx, b.db, evt.Beyond(b.seen)); err == nil {
+			b.seen = evt.Reached(b.seen, now)
+			b.tellGaps(noted)
+		}
+	}
+	if err != nil { // looked at again at the next snapshot
+		log.Warn().Err(err).Msg("note history gaps")
 	}
 }
 

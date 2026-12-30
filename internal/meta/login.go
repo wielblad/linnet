@@ -129,7 +129,7 @@ func (l *Login) finish(newCookies *cookies.Cookies) (LoginStep, error) {
 }
 
 func (l *Login) mapStep(step *bridgev2.LoginStep) (LoginStep, error) {
-	out := LoginStep{Instructions: strings.TrimSpace(step.Instructions)}
+	out := LoginStep{Instructions: strings.TrimSpace(step.Instructions.String())}
 	switch step.Type {
 	case bridgev2.LoginStepTypeUserInput:
 		out.Kind = LoginInput
@@ -139,12 +139,16 @@ func (l *Login) mapStep(step *bridgev2.LoginStep) (LoginStep, error) {
 		}
 		out.CanCancel = params.CanCancel
 		for _, field := range params.Fields {
+			var options []string // what is chosen goes back to the library as its value
+			for _, option := range field.Options {
+				options = append(options, option.Value)
+			}
 			out.Fields = append(out.Fields, LoginField{
 				ID:          field.ID,
-				Name:        field.Name,
-				Description: field.Description,
+				Name:        field.Name.String(),
+				Description: field.Description.String(),
 				Secret:      field.Type == bridgev2.LoginInputFieldTypePassword,
-				Options:     field.Options,
+				Options:     options,
 			})
 		}
 		path, err := l.saveImageAttachment(params.Attachments)
