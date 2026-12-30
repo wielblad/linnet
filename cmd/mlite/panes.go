@@ -428,6 +428,18 @@ func paneShown(id int64) bool {
 	return fg == p.hwnd
 }
 
+// paneVisible reports whether a conversation lies open on the screen in a pane, even while
+// the user works in another program: the panes stay above the others. The ordinary window
+// may cover them, so with it in front they do not count.
+func paneVisible(id int64) bool {
+	p := paneFor(id)
+	if p == nil || p.min || isForeground() {
+		return false
+	}
+	vis, _, _ := pIsWindowVisible.Call(p.hwnd)
+	return vis != 0
+}
+
 // panesPlace puts the panes in their places: a row for every group of heads, and for every
 // head on its own, each pane further from the heads than the one before. A row stands on
 // the side of its heads that has room and stays there while the heads are dragged.
@@ -882,6 +894,8 @@ func paneProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 			} else if !p.min {
 				pSetFocus.Call(p.input)
 				if t, ok := threadByID(p.id); ok && t.Unread() {
+					seenLocal[t.ID] = t.UpdatedAt.UnixMilli()
+					be.requestRefresh() // the counter and the notification go at once
 					be.openThread(t, true)
 				}
 			}

@@ -29,7 +29,18 @@ type Thread struct {
 }
 
 func (t Thread) Unread() bool {
-	return t.UpdatedAt.UnixMilli() > t.LastRead.UnixMilli()
+	return Later(t.UpdatedAt.UnixMilli(), t.LastRead.UnixMilli())
+}
+
+// Later reports whether at is a later moment than than, both in milliseconds. An encrypted
+// message arrives with its time in whole seconds, while the list of conversations may give
+// the same message to the millisecond: within the second of a whole-second time nothing
+// counts as later, or a message already read would come back as a new one.
+func Later(at, than int64) bool {
+	if than%1000 == 0 && at/1000 == than/1000 {
+		return false
+	}
+	return at > than
 }
 
 func (t Thread) Muted(now time.Time) bool {
