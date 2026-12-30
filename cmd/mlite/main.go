@@ -2053,9 +2053,13 @@ func markSelectedRead() {
 // screen in this run; unread counts never include messages up to it.
 var seenLocal = map[int64]int64{}
 
+// toasted holds the conversations whose notification may still be in the notification
+// centre: it is taken back once they are read.
+var toasted = map[int64]bool{}
+
 // unreadNow reports whether a conversation has messages the user has not seen.
 func unreadNow(t *store.Thread) bool {
-	return t.Unread() && t.UpdatedAt.UnixMilli() > seenLocal[t.ID]
+	return t.Unread() && store.Later(t.UpdatedAt.UnixMilli(), seenLocal[t.ID])
 }
 
 func refresh() {
@@ -2096,6 +2100,7 @@ func refresh() {
 	}
 
 	var notify *store.Thread
+	onScreen := false // something came to a conversation open in a pane
 	unreadBy = map[int64]int{}
 	total := 0
 	for i := range threads {
@@ -2108,8 +2113,16 @@ func refresh() {
 		if retryRead && t.Unread() && seenLocal[t.ID] >= stamp {
 			be.openThread(*t, true) // seen while Messenger could not be told: tell it now
 		}
-		if be.armed.Load() && (!seen || stamp > prev) && unreadNow(t) && !t.Muted(now) && !quietThread(t.ID) && !(fg && t.ID == selectedID) && notify == nil {
-			notify = t
+		if be.armed.Load() && (!seen || store.Later(stamp, prev)) && unreadNow(t) && !t.Muted(now) && !quietThread(t.ID) && !(fg && t.ID == selectedID) {
+			if paneVisible(t.ID) { // the message shows there: a sound at most, and still unread
+				onScreen = onScreen || !lastFromSelf(t.ID, self)
+			} else if notify == nil {
+				notify = t
+			}
+		}
+		if toasted[t.ID] && !unreadNow(t) { // read, here or on another device
+			delete(toasted, t.ID)
+			toastGone(t.ID)
 		}
 		prevUpdated[t.ID] = stamp
 		if unreadNow(t) {
@@ -2225,7 +2238,10 @@ func refresh() {
 	trayRefresh()
 	headsSync(be.armed.Load())
 
-	if notify != nil && !lastFromSelf(notify.ID, self) {
+	if notify != nil && lastFromSelf(notify.ID, self) {
+		notify = nil
+	}
+	if notify != nil || onScreen {
 		// The sound, the notification of Windows and the blinking each have their own
 		// switch: turning the notifications off used to silence the sound as well.
 		front, _, _ := pGetForegroundWindow.Call()
@@ -2233,15 +2249,16 @@ func refresh() {
 		if sound {
 			playMessageSound() // which looks at the switch of the sound itself
 		}
-		if toast {
+		if toast && notify != nil {
 			notifyID = notify.ID
 			body := "Nowa wiadomość"
 			if cfg.Body {
 				body = oneLine(previewText(notify.LastPreview), 200)
 			}
 			notifyAbout(*notify, oneLine(threadTitle(*notify), 60), body)
+			toasted[notify.ID] = true
 		}
-		if flash {
+		if flash && notify != nil {
 			pFlashWindow.Call(hMain, 1)
 		}
 	}
