@@ -1,8 +1,8 @@
 {
-  "version": "0.9.20",
-  "url": "https://raw.githubusercontent.com/wielblad/linnet/4e3df16b1e61a80f61b01b5eabb9d468eb6826e4/release/Linnet-Setup.exe",
-  "size": 30295040,
-  "sha256": "00651d2643336e07ece993dd4e69d7adbae1bff934132e4395e97a5565b1ad2d",
-  "signature": "X0ELC2NtENms46CeYhVbLKqeHGjSjqHMPmo8AuMmMPMlMz/qfLPE2YIn9WiE4fzn87XCKCYUsuwle1U6lA33Aw==",
-  "notes": "Nowa wiadomość od razu robi kropkę, a odczytanie trafia do Messengera, także z innego urządzenia. Brakujące wiadomości dociągają się po otwarciu rozmowy. Kilka zdjęć i plików naraz, wzmianki przez @ w grupach, pewniejsze kropki pisania, starsza historia rozmów szyfrowanych i poprawka znikających główek."
+  "version": "0.9.21",
+  "url": "https://raw.githubusercontent.com/wielblad/linnet/55662ebc7ff136d0c69f55af9ff6fbe9104c60fc/release/Linnet-Setup.exe",
+  "size": 31150080,
+  "sha256": "bd59fca53944611bef56bcc7bcc321b1309432b6e342e4946dbc5f6c9db61733",
+  "signature": "CR9GpIrxgr2nNRE0h2xkaTWBd45MHuS5/mryEtCXTCb6NnaRih03gsv79ZjCcch3DYGSGrVyPy26TvrgxfBtAw==",
+  "notes": "Rozmowy bez szyfrowania (głównie grupy) znów przychodzą na żywo, z limitem zapytań do Mety. Pliki w rozmowach szyfrowanych pojawiają się u odbiorcy. Kilka zdjęć wysłanych naraz widać w całości."
 }
