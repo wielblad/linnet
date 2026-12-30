@@ -193,6 +193,9 @@ func messageBody(msg store.Message) string {
 
 func mediaPlaceholder(msg store.Message) string {
 	label := "[" + msg.MediaKind + "]"
+	if len(msg.More) > 0 {
+		label = fmt.Sprintf("[%s +%d]", msg.MediaKind, len(msg.More))
+	}
 	switch {
 	case msg.MediaKind == "video" && msg.MediaDurationMs > 0:
 		label = fmt.Sprintf("[video %s]", formatMediaDuration(msg.MediaDurationMs))

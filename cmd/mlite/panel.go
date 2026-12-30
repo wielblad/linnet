@@ -279,6 +279,7 @@ func panelDropThumbs() {
 func panelCollect() {
 	pn.photos, pn.entries = pn.photos[:0], pn.entries[:0]
 	pn.all, _ = be.db.ListMessages(be.ctx, mv.thread.ID)
+	pn.all = messageParts(pn.all)
 	if pn.forThread != mv.thread.ID { // another conversation: from the first page again
 		pn.photoPage, pn.entryPage = 0, 0
 		pn.pull.note = ""

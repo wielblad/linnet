@@ -201,7 +201,7 @@ func messageAction(id int) {
 	if !menuHas || !ok || menuMsg.ThreadID != t.ID {
 		return
 	}
-	m := menuMsg
+	m := menuMsg.Whole() // one of several photos stands for its message
 	switch {
 	case id == idMsgReply:
 		setCompose(cmReply, m)
@@ -216,7 +216,11 @@ func messageAction(id int) {
 		copyText(selText())
 		viewToast("Skopiowano zaznaczenie")
 	case id == idMsgUnsend:
-		confirmBox("Usunąć tę wiadomość u wszystkich?", "Zniknie także u rozmówców. Tego nie da się cofnąć.", "Usuń u wszystkich", true, func() {
+		warning := "Zniknie także u rozmówców. Tego nie da się cofnąć."
+		if menuMsg.PartOf != "" || menuMsg.PartFollows {
+			warning = "Znikną wszystkie zdjęcia i pliki wysłane razem w tej wiadomości, także u rozmówców. Tego nie da się cofnąć."
+		}
+		confirmBox("Usunąć tę wiadomość u wszystkich?", warning, "Usuń u wszystkich", true, func() {
 			be.unsend(t, m)
 		})
 	case id == idMsgRetry:

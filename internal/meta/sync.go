@@ -371,7 +371,7 @@ func upsertWrapped(ctx context.Context, s *store.Store, msg *table.WrappedMessag
 	if err := s.EnsureThread(ctx, key); err != nil {
 		return err
 	}
-	kind, url, mime, name, durationMs := mediaFromWrapped(msg)
+	atts := attachmentsFromWrapped(msg)
 	link := linkFromWrapped(msg)
 	text := msg.Text
 	if text == "" {
@@ -385,7 +385,12 @@ func upsertWrapped(ctx context.Context, s *store.Store, msg *table.WrappedMessag
 		// The thumb of the button is sent as a sticker of three sizes. It is kept as what
 		// it means, an emoji of that size, the way encrypted chats carry it.
 		text, size = ThumbEmoji, thumb
-		kind, url, mime, name, durationMs = "", "", "", "", 0
+		atts = nil
+	}
+	var first store.Attachment
+	var more []store.Attachment
+	if len(atts) > 0 {
+		first, more = atts[0], atts[1:]
 	}
 	return s.UpsertMessage(ctx, store.Message{
 		EmojiSize:       size,
@@ -394,11 +399,12 @@ func upsertWrapped(ctx context.Context, s *store.Store, msg *table.WrappedMessag
 		SenderID:        msg.SenderId,
 		Text:            text,
 		Timestamp:       time.UnixMilli(msg.TimestampMs),
-		MediaKind:       kind,
-		MediaURL:        url,
-		MediaMime:       mime,
-		MediaName:       name,
-		MediaDurationMs: durationMs,
+		MediaKind:       first.Kind,
+		MediaURL:        first.URL,
+		MediaMime:       first.Mime,
+		MediaName:       first.Name,
+		MediaDurationMs: first.DurationMs,
+		More:            more,
 		LinkURL:         link.URL,
 		LinkTitle:       link.Title,
 		LinkImage:       link.Image,

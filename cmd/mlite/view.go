@@ -238,12 +238,10 @@ func loadView(force bool) {
 		mv.limit, mv.limitFor = windowStart, mv.thread.ID
 	}
 	msgs, localMore, err := be.db.RecentMessages(be.ctx, mv.thread.ID, mv.limit)
-	for i := range msgs {
-		gifAsPicture(&msgs[i]) // a GIF of an encrypted chat is a picture, not a film
-	}
 	if err != nil {
 		return
 	}
+	msgs = messageParts(msgs)
 	mv.localMore = localMore
 	defer olderSoon()
 	self := be.accountID()
@@ -462,7 +460,9 @@ func layoutView() {
 				it.chip, it.chipIcon, it.chipAct = "Otwórz "+linkHost(u), gLink, chipLink
 			}
 		}
-		it.rx = reactionSummary(m.Reactions)
+		if !m.PartFollows { // of a message with several photos: under the last one
+			it.rx = reactionSummary(m.Reactions)
+		}
 		switch {
 		case !me:
 			it.state = stNone

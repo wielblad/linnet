@@ -236,7 +236,7 @@ func showPicker(m store.Message, x, y int32) {
 	closePicker()
 	cell := dp(40)
 	pick.w, pick.h = int32(len(reactions))*cell+dp(12), cell+dp(8)
-	pick.msg, pick.hot, pick.bank = m, -1, curBank
+	pick.msg, pick.hot, pick.bank = m.Whole(), -1, curBank
 	pt := point{x, y}
 	pClientToScreen.Call(mv.hwnd, uintptr(unsafe.Pointer(&pt)))
 	var work rect

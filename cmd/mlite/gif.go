@@ -44,6 +44,18 @@ type gifAnim struct {
 	w, h   int32
 }
 
+// messageParts gives the messages the way they are shown: each attachment by itself.
+func messageParts(msgs []store.Message) []store.Message {
+	out := make([]store.Message, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, m.Parts()...)
+	}
+	for i := range out {
+		gifAsPicture(&out[i]) // a GIF of an encrypted chat is a picture, not a film
+	}
+	return out
+}
+
 // gifAsPicture makes a picture of the film an encrypted chat carries a GIF as.
 func gifAsPicture(m *store.Message) {
 	if m.MediaKind == "video" && m.MediaMime == "image/gif" {

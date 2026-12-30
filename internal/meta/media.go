@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,45 +20,58 @@ import (
 	"lazyfmess/internal/store"
 )
 
-func mediaFromWrapped(msg *table.WrappedMessage) (kind, url, mime, name string, durationMs int64) {
+// attachmentsFromWrapped lists what is attached to a message of a chat that is not encrypted.
+// Photos sent together are one message with several attachments.
+func attachmentsFromWrapped(msg *table.WrappedMessage) []store.Attachment {
 	if msg == nil {
-		return "", "", "", "", 0
+		return nil
 	}
-	for _, att := range msg.Attachments {
-		kind, url, mime, name, durationMs = mediaFromAttachment(
+	var out []store.Attachment
+	seen := map[string]bool{} // by Messenger's own number: the same one may be listed twice
+	add := func(id, kind, url, mime, name string, durationMs int64) {
+		if kind == "" || url == "" || (id != "" && seen[id]) {
+			return
+		}
+		seen[id] = true
+		out = append(out, store.Attachment{Kind: kind, URL: url, Mime: mime, Name: name, DurationMs: durationMs})
+	}
+	atts, blobs := slices.Clone(msg.Attachments), slices.Clone(msg.BlobAttachments)
+	slices.SortStableFunc(atts, func(a, b *table.LSInsertAttachment) int { return cmp.Compare(a.AttachmentIndex, b.AttachmentIndex) })
+	slices.SortStableFunc(blobs, func(a, b *table.LSInsertBlobAttachment) int { return cmp.Compare(a.AttachmentIndex, b.AttachmentIndex) })
+	for _, att := range atts {
+		kind, url, mime, name, durationMs := mediaFromAttachment(
 			att.AttachmentType,
 			att.PlayableUrl, att.PlayableUrlFallback, att.ImageUrl, att.PreviewUrl,
 			att.PlayableUrlMimeType, att.AttachmentMimeType, att.ImageUrlMimeType, att.PreviewUrlMimeType,
 			att.Filename, att.PlayableDurationMs,
 		)
-		if kind != "" && url != "" {
-			return kind, url, mime, name, durationMs
-		}
+		add(att.AttachmentFbid, kind, url, mime, name, durationMs)
 	}
-	for _, att := range msg.BlobAttachments {
-		kind, url, mime, name, durationMs = mediaFromAttachment(
+	for _, att := range blobs {
+		kind, url, mime, name, durationMs := mediaFromAttachment(
 			att.AttachmentType,
 			att.PlayableUrl, att.PlayableUrlFallback, "", att.PreviewUrl,
 			att.PlayableUrlMimeType, att.AttachmentMimeType, "", att.PreviewUrlMimeType,
 			att.Filename, att.PlayableDurationMs,
 		)
-		if kind != "" && url != "" {
-			return kind, url, mime, name, durationMs
-		}
+		add(att.AttachmentFbid, kind, url, mime, name, durationMs)
+	}
+	if len(out) > 0 {
+		return out
 	}
 	for _, att := range msg.Stickers {
-		url = firstNonEmpty(att.PlayableUrl, att.PlayableUrlFallback, att.ImageUrl, att.PreviewUrl)
+		url := firstNonEmpty(att.PlayableUrl, att.PlayableUrlFallback, att.ImageUrl, att.PreviewUrl)
 		if url == "" {
 			continue
 		}
-		mime = firstNonEmpty(att.PlayableUrlMimeType, att.ImageUrlMimeType, att.PreviewUrlMimeType, "image/webp")
-		name = filepath.Base(att.AccessibilitySummaryText)
+		mime := firstNonEmpty(att.PlayableUrlMimeType, att.ImageUrlMimeType, att.PreviewUrlMimeType, "image/webp")
+		name := filepath.Base(att.AccessibilitySummaryText)
 		if name == "" || name == "." {
 			name = "sticker"
 		}
-		return "image", url, mime, name, 0
+		return []store.Attachment{{Kind: "image", URL: url, Mime: mime, Name: name}}
 	}
-	return "", "", "", "", 0
+	return nil
 }
 
 func mediaFromAttachment(
