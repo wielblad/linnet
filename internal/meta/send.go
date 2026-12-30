@@ -22,6 +22,7 @@ import (
 type SendResult struct {
 	MessageID string
 	Timestamp time.Time
+	MediaRef  string // of a file sent to an encrypted chat, so that it can be opened here too
 }
 
 func (c *Client) SendText(ctx context.Context, thread store.Thread, text string, replyTo store.Message) (SendResult, error) {

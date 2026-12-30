@@ -165,7 +165,11 @@ func (c *Client) sendE2EEFile(ctx context.Context, thread store.Thread, a attach
 	if ts.IsZero() {
 		ts = time.Now()
 	}
-	return SendResult{MessageID: msgID, Timestamp: ts}, nil
+	result := SendResult{MessageID: msgID, Timestamp: ts}
+	if mediaType == whatsmeow.MediaDocument {
+		result.MediaRef, _ = mediaRefJSON(transport, "document", nil)
+	}
+	return result, nil
 }
 
 func wrapMedia(a attachment, transport *waMediaTransport.WAMediaTransport) (*waConsumerApplication.ConsumerApplication_Content, error) {

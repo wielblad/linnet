@@ -141,7 +141,7 @@ func (b *backend) fileSender(thread store.Thread, path string) func(c *meta.Clie
 		}
 		if result.MessageID != "" {
 			sent := store.Message{ID: result.MessageID, ThreadID: thread.ID, SenderID: c.AccountID(),
-				Timestamp: at, MediaKind: fileKind(path), MediaName: filepath.Base(path)}
+				Timestamp: at, MediaKind: fileKind(path), MediaName: filepath.Base(path), MediaRef: result.MediaRef}
 			if strings.EqualFold(filepath.Ext(path), ".gif") {
 				sent.MediaMime = "image/gif" // so that it moves here like any other GIF
 			}
